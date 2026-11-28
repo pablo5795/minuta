@@ -1,0 +1,95 @@
+name: Compilar Minuta para Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      # whisper.cpp: instrucciones de CPU comunes (AVX2), no las del servidor
+      # de GitHub, para que el .exe funcione en cualquier PC de los últimos años.
+      GGML_NATIVE: "OFF"
+      GGML_AVX: "ON"
+      GGML_AVX2: "ON"
+      GGML_FMA: "ON"
+      GGML_F16C: "ON"
+      # Runtime de C dentro del .exe (sin Visual C++ Redistributable).
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      # SDK de Vulkan para compilar whisper.cpp con GPU (la misma versión que
+      # usa llama.cpp en sus releases). Al usuario no le hace falta: Vulkan
+      # viene con los drivers de NVIDIA, AMD e Intel.
+      VULKAN_VERSION: 1.4.313.2
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Instalar el SDK de Vulkan
+        shell: pwsh
+        run: |
+          curl.exe -o $env:RUNNER_TEMP/VulkanSDK-Installer.exe -L "https://sdk.lunarg.com/sdk/download/${env:VULKAN_VERSION}/windows/vulkansdk-windows-X64-${env:VULKAN_VERSION}.exe"
+          & "$env:RUNNER_TEMP\VulkanSDK-Installer.exe" --accept-licenses --default-answer --confirm-command install
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=C:\VulkanSDK\${env:VULKAN_VERSION}"
+          Add-Content $env:GITHUB_PATH "C:\VulkanSDK\${env:VULKAN_VERSION}\bin"
+
+      - name: Compilar
+        working-directory: src-tauri
+        run: cargo build --release --features "custom-protocol gpu"
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/Minuta/llama | Out-Null
+          Copy-Item src-tauri/target/release/minuta.exe dist/Minuta/Minuta.exe
+          Copy-Item LEEME.txt dist/Minuta/
+
+      # Motor de IA para el acta y el resumen: llama-server de las releases
+      # oficiales de llama.cpp, versión Vulkan. Para fijar una versión, pon LLAMA_TAG.
+      - name: Añadir llama-server
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LLAMA_TAG: ""
+        run: |
+          # llama.cpp publica varios releases al día y sube los binarios de
+          # Windows unos minutos después de crearlos: se usa el más reciente
+          # que ya tenga el zip de Vulkan para Windows x64 (usa la GPU y, si
+          # no hay ninguna, la CPU).
+          $releases = gh api "repos/ggml-org/llama.cpp/releases?per_page=20" | ConvertFrom-Json
+          $pick = $null
+          foreach ($r in $releases) {
+            if ($env:LLAMA_TAG -and $r.tag_name -ne $env:LLAMA_TAG) { continue }
+            $asset = $r.assets | Where-Object { $_.name -match '^llama-.*win-vulkan-x64\.zip$' } | Select-Object -First 1
+            if ($asset) { $pick = @{ tag = $r.tag_name; name = $asset.name }; break }
+          }
+          if (-not $pick) {
+            Write-Host "Archivos de Windows en los últimos releases:"
+            foreach ($r in $releases | Select-Object -First 5) {
+              Write-Host "  $($r.tag_name): $(($r.assets.name | Where-Object { $_ -match 'win' }) -join ', ')"
+            }
+            throw "No se encontró ningún llama-*-win-vulkan-x64.zip"
+          }
+          Write-Host "llama.cpp $($pick.tag): $($pick.name)"
+          New-Item -ItemType Directory -Force llama-dl | Out-Null
+          gh release download $pick.tag --repo ggml-org/llama.cpp --pattern $pick.name --dir llama-dl
+          Expand-Archive (Join-Path llama-dl $pick.name) -DestinationPath llama-x
+          $server = Get-ChildItem llama-x -Recurse -Filter llama-server.exe | Select-Object -First 1
+          if (-not $server) { throw "El zip de llama.cpp no trae llama-server.exe" }
+          Copy-Item $server.FullName dist/Minuta/llama/
+          Copy-Item (Join-Path $server.DirectoryName "*.dll") dist/Minuta/llama/
+          Get-ChildItem llama-x -Recurse -Filter "LICENSE*" | Select-Object -First 1 | Copy-Item -Destination dist/Minuta/llama/LICENSE-llama.cpp.txt
+          Get-ChildItem dist/Minuta -Recurse | Select-Object FullName, Length
+
+      # GitHub ya comprime el artefacto: se sube la carpeta tal cual (un solo zip).
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Minuta-win64
+          path: dist/Minuta/

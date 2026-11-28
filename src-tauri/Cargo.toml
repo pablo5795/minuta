@@ -1,0 +1,42 @@
+[package]
+name = "minuta"
+version = "0.1.0"
+description = "Graba, transcribe y resume reuniones en local"
+edition = "2021"
+
+[lib]
+name = "minuta_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+cpal = "0.18"
+hound = "3.5"
+rubato = "0.16"
+whisper-rs = { version = "0.16", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "blocking", "json"] }
+futures-util = "0.3"
+tokio = { version = "1", features = ["fs", "io-util"] }
+dirs = "6"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+
+[features]
+default = ["whisper"]
+whisper = ["dep:whisper-rs"]
+# Aceleración por GPU con Vulkan (NVIDIA, AMD e Intel, solo con los drivers).
+gpu = ["whisper", "whisper-rs/vulkan", "whisper-rs/raw-api"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

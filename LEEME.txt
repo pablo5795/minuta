@@ -1,0 +1,42 @@
+MINUTA 0.2 - Grabación, transcripción, actas y resúmenes de reuniones en local
+=============================================================
+
+Cómo empezar
+1. Descomprime la carpeta donde quieras (por ejemplo, en Documentos).
+2. Abre Minuta.exe. No hace falta instalar nada.
+3. La primera vez descarga los modelos: el de transcripción (unos 550 MB o
+   180 MB, según el que elijas) y el de IA para actas y resúmenes (2,5 GB).
+   Después funciona sin internet.
+
+No separes Minuta.exe de la carpeta "llama": ahí está el motor de IA.
+
+Cómo grabar
+- Pulsa "Nueva grabación" cuando empiece la reunión (Teams, Zoom, Meet en el
+  navegador... da igual: se graba lo que suena en tu equipo).
+- Usa auriculares: así tu voz (micrófono) y la de los demás (audio del
+  sistema) quedan separadas y no se duplican.
+- Elige la plantilla del acta (se propone sola según el título).
+- Al terminar, pulsa "Detener y generar acta". Primero se transcribe y luego
+  se generan el acta y el resumen, todo en tu equipo. Tarda según la duración
+  de la reunión y la potencia del PC; puedes seguir trabajando mientras tanto.
+
+Dónde se guarda todo
+- Reuniones: Documentos\Minuta\Reuniones (una carpeta por reunión, con el
+  audio, la transcripción, el acta, el resumen y tus notas).
+- Modelos, plantillas y ajustes: %LOCALAPPDATA%\Minuta
+
+Si Windows SmartScreen avisa al abrirla
+El programa no está firmado digitalmente. Pulsa "Más información" y
+"Ejecutar de todas formas".
+
+Velocidad
+Minuta usa la tarjeta gráfica (NVIDIA, AMD o Intel) si la hay, con Vulkan, y
+si no, el procesador. La GPU que usa aparece abajo a la izquierda. Con GPU,
+una reunión de una hora se transcribe en un par de minutos. Mantén los drivers
+de la tarjeta gráfica actualizados.
+En %LOCALAPPDATA%\Minuta\minuta.log se anota cuánto tarda cada paso.
+
+Requisitos
+Windows 10 o 11 de 64 bits. Procesador con AVX2 (casi todos desde 2013).
+8 GB de RAM como mínimo; con 16 GB va holgado.
+Si al abrirla falta "vulkan-1.dll", instala los drivers de la tarjeta gráfica.

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Minuta</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Primer arranque: descarga del modelo -->
+  <div id="setup" class="center hidden" style="height: 100vh">
+    <section class="card panel" aria-labelledby="setup-title">
+      <div class="brand" style="padding: 0"><span class="logo">M</span>Bienvenido a Minuta</div>
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <h1 id="setup-title" style="font-size: 20px; font-weight: 600">Descarga los modelos de IA</h1>
+        <p class="muted" style="line-height: 1.5">Solo se hace una vez. Después Minuta funciona sin internet y nada de tus reuniones sale del equipo.</p>
+      </div>
+      <div class="note-box" id="setup-hw"></div>
+      <div id="setup-choices" role="radiogroup" aria-label="Modelo" style="display: flex; flex-direction: column; gap: 10px"></div>
+      <label id="setup-llm" class="hidden" style="display: flex; gap: 10px; align-items: flex-start; font-size: 13px; line-height: 1.5">
+        <input type="checkbox" id="setup-llm-check" checked style="width: 16px; height: 16px; margin-top: 2px">
+        <span id="setup-llm-text"></span>
+      </label>
+      <div id="setup-progress" class="hidden" style="display: flex; flex-direction: column; gap: 8px">
+        <div class="step-line"><span id="setup-progress-label">Descargando…</span><span class="muted num" id="setup-progress-pct">0 %</span></div>
+        <div class="bar" role="progressbar" aria-label="Progreso de la descarga"><div id="setup-bar" style="width: 0%"></div></div>
+      </div>
+      <div id="setup-error" class="banner bad hidden"></div>
+      <div style="display: flex; justify-content: flex-end; gap: 10px">
+        <button class="btn lg hidden" id="setup-cancel">Cancelar</button>
+        <button class="btn lg primary" id="setup-start">Descargar y empezar</button>
+      </div>
+    </section>
+  </div>
+
+  <!-- Aplicación -->
+  <div id="app" class="app hidden">
+    <nav class="sidebar" aria-label="Principal">
+      <div class="brand"><span class="logo">M</span>Minuta</div>
+      <button class="record-btn" id="record-btn"></button>
+      <button class="nav-item active" id="nav-meetings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>
+        Reuniones
+      </button>
+      <button class="nav-item" id="nav-templates">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
+        Plantillas
+      </button>
+      <div class="sidebar-foot">
+        <div style="display: flex; align-items: center; gap: 8px" id="foot-status"><span class="dot ok"></span>Listo · 100 % local</div>
+        <div id="foot-model"></div>
+        <div id="foot-gpu"></div>
+      </div>
+    </nav>
+
+    <div class="content" id="content">
+      <!-- Lista + detalle -->
+      <div id="view-meetings" style="display: flex; flex: 1; min-width: 0">
+        <section class="list" aria-label="Lista de reuniones">
+          <div class="list-head">
+            <h1>Reuniones</h1>
+            <label class="search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="search" id="search" placeholder="Buscar en reuniones y notas" aria-label="Buscar reuniones">
+            </label>
+          </div>
+          <div class="list-body" id="list"></div>
+        </section>
+        <section class="detail" id="detail" aria-label="Detalle de la reunión"></section>
+      </div>
+
+      <!-- Plantillas -->
+      <div id="view-templates" class="hidden" style="display: flex; flex: 1; min-width: 0">
+        <section class="list" aria-label="Lista de plantillas">
+          <div class="list-head" style="flex-direction: row; justify-content: space-between; align-items: center">
+            <h1>Plantillas</h1>
+            <button class="btn" id="tpl-new">+ Nueva</button>
+          </div>
+          <div class="list-body" id="tpl-list"></div>
+        </section>
+        <section class="detail" aria-label="Editar plantilla">
+          <div class="detail-inner" id="tpl-editor" style="gap: 20px"></div>
+        </section>
+      </div>
+
+      <!-- Grabando -->
+      <div id="view-recording" class="center hidden">
+        <section class="card panel" aria-label="Grabación en curso">
+          <div class="rec-head">
+            <div class="rec-state" id="rec-state"><span class="dot rec"></span><span>Grabando</span></div>
+            <div class="clock" id="rec-clock">00:00:00</div>
+            <div class="muted" style="font-size: 13px">La transcripción, el acta y el resumen se hacen al terminar</div>
+          </div>
+          <div id="rec-warning" class="banner warn hidden"></div>
+          <div class="grid-2">
+            <label class="field">Título
+              <input class="input" id="rec-title" type="text" placeholder="Reunión sin título">
+            </label>
+            <label class="field">Plantilla del acta
+              <select class="input" id="rec-template"></select>
+            </label>
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 14px">
+            <div class="meter-row">
+              <div class="meter-label"><span style="font-weight: 500">Micrófono · Yo</span><span id="rec-mic-name"></span></div>
+              <div class="meter" id="meter-mic" role="meter" aria-label="Nivel del micrófono" aria-valuemin="0" aria-valuemax="100"></div>
+            </div>
+            <div class="meter-row">
+              <div class="meter-label"><span style="font-weight: 500">Audio del sistema · Otros</span><span id="rec-sys-name"></span></div>
+              <div class="meter" id="meter-sys" role="meter" aria-label="Nivel del audio del sistema" aria-valuemin="0" aria-valuemax="100"></div>
+            </div>
+            <div class="muted" style="font-size: 12px">Usa auriculares para que tu voz y la de los demás no se mezclen.</div>
+          </div>
+          <label class="field">Notas rápidas
+            <textarea class="textarea" id="rec-notes" rows="4" placeholder="Ej.: el cliente quiere el presupuesto antes del viernes"></textarea>
+          </label>
+          <div class="rec-actions">
+            <button class="btn ghost lg" id="rec-discard">Descartar</button>
+            <span class="spacer"></span>
+            <button class="btn lg" id="rec-pause">Pausar</button>
+            <button class="btn lg danger" id="rec-stop"><span class="stop-square"></span>Detener y generar acta</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
