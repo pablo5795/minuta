@@ -23,6 +23,10 @@ jobs:
       # usa llama.cpp en sus releases). Al usuario no le hace falta: Vulkan
       # viene con los drivers de NVIDIA, AMD e Intel.
       VULKAN_VERSION: 1.4.313.2
+      # Carpeta de compilación con ruta corta: la parte de Vulkan de whisper.cpp
+      # anida muchas carpetas y con la ruta normal (D:\a\minuta\minuta\src-tauri\target)
+      # se pasa del límite de 260 caracteres de Windows y MSBuild falla.
+      CARGO_TARGET_DIR: D:\t
     steps:
       - uses: actions/checkout@v4
 
@@ -30,7 +34,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          # La caché sigue la carpeta de compilación corta (D:\t).
+          workspaces: src-tauri -> ../../../../t
 
       - name: Instalar el SDK de Vulkan
         shell: pwsh
@@ -48,7 +53,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist/Minuta/llama | Out-Null
-          Copy-Item src-tauri/target/release/minuta.exe dist/Minuta/Minuta.exe
+          Copy-Item "$env:CARGO_TARGET_DIR/release/minuta.exe" dist/Minuta/Minuta.exe
           Copy-Item LEEME.txt dist/Minuta/
 
       # Motor de IA para el acta y el resumen: llama-server de las releases
