@@ -26,34 +26,33 @@
   color-scheme: light;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #121214;
-    --surface: #1B1B1F;
-    --sidebar: #17171A;
-    --border: #2C2C31;
-    --border-strong: #3A3A41;
-    --text: #F4F4F5;
-    --text-2: #E4E4E7;
-    --muted: #A1A1AA;
-    --hover: #232328;
-    --active: #2A2A30;
-    --accent: #6C93F5;
-    --accent-soft: #1E2A47;
-    --accent-text: #BBCDFB;
-    --accent-btn: #3462D8;
-    --rec: #F2554A;
-    --rec-soft: #3A1C1A;
-    --rec-text: #FDA29B;
-    --ok: #3FB27F;
-    --warn-soft: #33270F;
-    --warn-text: #F5C86B;
-    --yo: #8AABF7;
-    --otros: #F0A35E;
-    --inverse: #F4F4F5;
-    --inverse-text: #18181B;
-    color-scheme: dark;
-  }
+/* Tema oscuro: lo activa app.js según Ajustes (o según Windows). */
+:root[data-theme="dark"] {
+  --bg: #121214;
+  --surface: #1B1B1F;
+  --sidebar: #17171A;
+  --border: #2C2C31;
+  --border-strong: #3A3A41;
+  --text: #F4F4F5;
+  --text-2: #E4E4E7;
+  --muted: #A1A1AA;
+  --hover: #232328;
+  --active: #2A2A30;
+  --accent: #6C93F5;
+  --accent-soft: #1E2A47;
+  --accent-text: #BBCDFB;
+  --accent-btn: #3462D8;
+  --rec: #F2554A;
+  --rec-soft: #3A1C1A;
+  --rec-text: #FDA29B;
+  --ok: #3FB27F;
+  --warn-soft: #33270F;
+  --warn-text: #F5C86B;
+  --yo: #8AABF7;
+  --otros: #F0A35E;
+  --inverse: #F4F4F5;
+  --inverse-text: #18181B;
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -166,7 +165,7 @@ h1, h2, h3, p { margin: 0; }
 .detail { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; }
 .detail-inner { padding: 24px 32px 32px; display: flex; flex-direction: column; gap: 16px; max-width: 980px; width: 100%; }
 .detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.title-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.title-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1 1 340px; }
 .title {
   font-size: 22px; font-weight: 600; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px;
   margin-left: -7px; background: transparent; outline: none; width: 100%;
@@ -327,3 +326,27 @@ select.input { padding: 0 8px; }
   background: var(--inverse); color: var(--inverse-text); padding: 10px 16px; border-radius: 8px; font-size: 13px;
   max-width: 560px;
 }
+
+/* ---------- ajustes ---------- */
+.settings { padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 16px; max-width: 900px; width: 100%; }
+.settings h1 { font-size: 22px; font-weight: 600; margin-bottom: 4px; }
+.set-card { padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+.set-card h2 { font-size: 15px; font-weight: 600; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.set-row .muted { font-size: 13px; }
+.check { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.apps { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-left: 26px; font-size: 13px; }
+.apps.off { opacity: .45; pointer-events: none; }
+.kbd { font-variant-numeric: tabular-nums; min-width: 130px; justify-content: center; }
+.kbd.capturing { border-color: var(--accent); color: var(--accent); }
+.path { flex: 1 1 280px; min-width: 0; height: 38px; display: flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-grid { display: grid; grid-template-columns: 130px minmax(0, 1fr) auto; gap: 10px 14px; align-items: center; }
+
+/* ---------- exportar ---------- */
+.fmt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.fmt { display: flex; flex-direction: column; gap: 4px; padding: 12px; border: 1px solid var(--border-strong); border-radius: 8px; cursor: pointer; }
+.fmt.on { border: 2px solid var(--accent); background: var(--accent-soft); padding: 11px; }
+.fmt .name { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.fmt .hint { font-size: 12px; color: var(--muted); }
+.modal.wide { width: 520px; }

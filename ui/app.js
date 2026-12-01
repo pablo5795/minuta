@@ -22,6 +22,8 @@ const S = {
   tplSelected: null,
   tplDraft: null,
   recTemplateTouched: false,
+  settings: null, // { settings, devices, meetings_dir, default_meetings_dir }
+  capturing: false, // capturando un atajo de teclado en Ajustes
 };
 
 // ------------------------------------------------------------------ utilidades
@@ -60,6 +62,7 @@ const ICON = {
   up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 15 6-6 6 6"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+  export: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg>',
   spark: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/></svg>',
 };
 
@@ -366,8 +369,9 @@ function renderDetail() {
   });
 
   const actions = el("div", { class: "actions" },
-    el("button", { class: "btn", onclick: () => call("open_meeting_folder", { id: meta.id }), html: ICON.folder + "Abrir carpeta" }),
-    !proc && meta.status === "ready" ? el("button", { class: "btn", onclick: retranscribe, html: ICON.redo + "Volver a transcribir" }) : null,
+    el("button", { class: "btn icon-btn", style: "width: 36px; height: 36px", "aria-label": "Abrir carpeta", title: "Abrir carpeta", onclick: () => call("open_meeting_folder", { id: meta.id }), html: ICON.folder }),
+    !proc && meta.status === "ready" && S.detail.has_audio ? el("button", { class: "btn", onclick: retranscribe, html: ICON.redo + "Volver a transcribir" }) : null,
+    !transcribing ? el("button", { class: "btn dark", onclick: exportModal, html: ICON.export + "Exportar" }) : null,
     !proc ? el("button", { class: "btn ghost icon-btn", "aria-label": "Borrar reunión", title: "Borrar reunión", onclick: removeMeeting, html: ICON.trash }) : null,
   );
 
@@ -980,6 +984,226 @@ async function deleteTemplate() {
   await showTemplates();
 }
 
+// ------------------------------------------------------------------ tema
+
+const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+let themeSetting = "system";
+function applyTheme(setting) {
+  themeSetting = setting || "system";
+  const dark = themeSetting === "dark" || (themeSetting === "system" && darkQuery.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+}
+darkQuery.addEventListener("change", () => applyTheme(themeSetting));
+
+// ------------------------------------------------------------------ ajustes
+
+const APPS = [["teams", "Microsoft Teams"], ["zoom", "Zoom"], ["browser", "Reuniones en el navegador (Meet, Zoom web, Teams web)"], ["webex", "Webex"], ["slack", "Slack"]];
+const RETENTION = [[0, "Nunca"], [7, "7 días"], [30, "30 días"], [90, "90 días"]];
+
+async function showSettings() {
+  showView("settings");
+  S.settings = await call("get_settings");
+  S.info = await invoke("app_info");
+  renderSettings();
+}
+
+async function saveSettings(patch) {
+  const next = { ...S.settings.settings, ...patch };
+  try {
+    S.settings.settings = await invoke("save_settings", { settings: next });
+  } catch (e) {
+    toast(typeof e === "string" ? e : "No se pudo guardar el ajuste");
+  }
+  renderSettings();
+}
+
+function shortcutFromEvent(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+  let key = null;
+  if (/^Key[A-Z]$/.test(e.code)) key = e.code.slice(3);
+  else if (/^Digit[0-9]$/.test(e.code)) key = e.code.slice(5);
+  else if (/^F([1-9]|1[0-2])$/.test(e.code)) key = e.code;
+  else if (e.code === "Space") key = "Space";
+  if (!key || !mods.length) return null;
+  return [...mods, key].join("+");
+}
+
+function renderSettings() {
+  const box = $("settings");
+  const { settings: c, devices } = S.settings;
+  const card = (title, ...children) => el("section", { class: "card set-card" }, el("h2", {}, title), ...children);
+  const select = (label, value, options, onchange) =>
+    el("label", { class: "field" }, label,
+      el("select", { class: "input", onchange: (e) => onchange(e.target.value) },
+        ...options.map(([v, t]) => el("option", { value: v, selected: String(v) === String(value ?? "") }, t))));
+  const check = (label, checked, onchange) => el("label", { class: "check" },
+    el("input", { type: "checkbox", checked, onchange: (e) => onchange(e.target.checked) }), label);
+  const withMissing = (list, current) => (current && !list.includes(current) ? [...list, current] : list);
+
+  // Grabación
+  const shortcutBtn = el("button", {
+    class: `btn kbd ${S.capturing ? "capturing" : ""}`,
+    onclick: () => { S.capturing = !S.capturing; renderSettings(); },
+  }, S.capturing ? "Pulsa la combinación…" : (c.shortcut || "Desactivado").replaceAll("+", " + "));
+  const recording = card("Grabación",
+    el("div", { class: "grid-2" },
+      select("Micrófono (Yo)", c.mic_device || "",
+        [["", "Predeterminado de Windows"], ...withMissing(devices.inputs, c.mic_device).map((d) => [d, d])],
+        (v) => saveSettings({ mic_device: v || null })),
+      select("Salida de audio a capturar (Otros)", c.output_device || "",
+        [["", "Predeterminada de Windows"], ...withMissing(devices.outputs, c.output_device).map((d) => [d, d])],
+        (v) => saveSettings({ output_device: v || null }))),
+    check("Detectar reuniones y preguntar si quiero grabar", c.detect, (v) => saveSettings({ detect: v })),
+    el("div", { class: `apps ${c.detect ? "" : "off"}` },
+      ...APPS.map(([id, label]) => el("label", { class: "check" },
+        el("input", {
+          type: "checkbox", checked: c.detect_apps.includes(id),
+          onchange: (e) => saveSettings({ detect_apps: e.target.checked ? [...c.detect_apps, id] : c.detect_apps.filter((a) => a !== id) }),
+        }), label))),
+    el("div", { class: "set-row" },
+      el("div", { style: "display: flex; flex-direction: column; gap: 2px" },
+        el("span", {}, "Atajo global para empezar o parar"),
+        el("span", { class: "muted" }, "Funciona aunque Minuta esté en segundo plano.")),
+      el("div", { style: "display: flex; gap: 8px" },
+        shortcutBtn,
+        c.shortcut ? el("button", { class: "btn ghost", onclick: () => saveSettings({ shortcut: null }) }, "Quitar") : null)));
+  if (S.capturing) setTimeout(() => shortcutBtn.focus(), 0);
+
+  // Modelos
+  const whisperModels = S.info.models.filter((m) => m.kind === "whisper");
+  const llm = S.info.models.find((m) => m.kind === "llm");
+  const dlLabel = el("span", { class: "muted num", style: "font-size: 12px" });
+  const useModel = async (id) => {
+    const m = S.info.models.find((x) => x.id === id);
+    if (!m.installed) {
+      const ok = await confirmModal({ title: `¿Descargar ${m.name}?`, text: `Ocupa unos ${fmtSize(m.approx_mb)}. Se usará a partir de la próxima reunión.`, ok: "Descargar" });
+      if (!ok) return renderSettings();
+    }
+    try {
+      await downloadWithProgress(id, (pct, text) => { dlLabel.textContent = `Descargando… ${Math.floor(pct)} % (${text})`; });
+      toast(`${m.name} listo`);
+    } catch (e) {
+      toast(typeof e === "string" ? e : "No se pudo descargar el modelo");
+    }
+    renderFooter();
+    renderSettings();
+  };
+  const models = card("Modelos de IA",
+    el("div", { class: "muted", style: "font-size: 13px" },
+      `${Math.round(S.info.ram_gb)} GB de RAM · ${S.info.gpu ? `GPU: ${S.info.gpu}` : "sin GPU compatible (se usa la CPU)"}`),
+    el("div", { class: "model-grid" },
+      el("span", { class: "muted" }, "Transcripción"),
+      el("select", { class: "input", style: "height: 36px", "aria-label": "Modelo de transcripción", onchange: (e) => useModel(e.target.value) },
+        ...whisperModels.map((m) => el("option", { value: m.id, selected: m.id === S.info.active_whisper },
+          `${m.name}${m.installed ? "" : ` · descargar ${fmtSize(m.approx_mb)}`}`))),
+      el("span"),
+      el("span", { class: "muted" }, "Acta y resumen"),
+      el("span", {}, llm.name, el("span", { class: "muted" }, S.info.llm_installed ? " · listo" : " · sin descargar")),
+      S.info.llm_installed ? el("span") : el("button", { class: "btn", onclick: () => useModel(llm.id) }, `Descargar (${fmtSize(llm.approx_mb)})`)),
+    dlLabel);
+
+  // Almacenamiento
+  const storage = card("Almacenamiento",
+    el("div", { class: "set-row" },
+      el("span", { class: "path", title: S.settings.meetings_dir }, S.settings.meetings_dir),
+      el("button", {
+        class: "btn",
+        onclick: async () => {
+          const dir = await call("choose_meetings_dir");
+          if (dir) {
+            toast("Reuniones movidas a la carpeta nueva");
+            S.settings = await invoke("get_settings");
+            S.selected = null;
+            renderSettings();
+          }
+        },
+      }, "Cambiar carpeta")),
+    el("div", { class: "set-row" },
+      el("span", {}, "Borrar el audio de las reuniones al cabo de"),
+      el("select", { class: "input", style: "width: auto; height: 36px", "aria-label": "Borrar el audio",
+        onchange: (e) => saveSettings({ audio_retention_days: Number(e.target.value) }) },
+        ...RETENTION.map(([v, t]) => el("option", { value: v, selected: c.audio_retention_days === v }, t)))),
+    el("div", { class: "muted", style: "font-size: 12px" }, "La transcripción, el acta, el resumen y tus notas se conservan siempre."));
+
+  // General
+  const themes = [["system", "Sistema"], ["light", "Claro"], ["dark", "Oscuro"]];
+  const general = card("General",
+    el("div", { class: "set-row" },
+      el("span", {}, "Tema"),
+      el("div", { class: "segmented", role: "radiogroup", "aria-label": "Tema" },
+        ...themes.map(([v, t]) => el("button", {
+          role: "radio", "aria-checked": c.theme === v ? "true" : "false", class: c.theme === v ? "on" : "",
+          onclick: () => { applyTheme(v); saveSettings({ theme: v }); },
+        }, t)))),
+    check("Iniciar Minuta con Windows (en segundo plano)", c.autostart, (v) => saveSettings({ autostart: v })),
+    check("Al cerrar la ventana, seguir en segundo plano para detectar reuniones", c.background, (v) => saveSettings({ background: v })));
+
+  box.replaceChildren(el("h1", {}, "Ajustes"), recording, models, storage, general);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (!S.capturing) return;
+  e.preventDefault();
+  if (e.key === "Escape") { S.capturing = false; return renderSettings(); }
+  const combo = shortcutFromEvent(e);
+  if (combo) {
+    S.capturing = false;
+    saveSettings({ shortcut: combo });
+  }
+}, true);
+
+// ------------------------------------------------------------------ exportar
+
+function exportModal() {
+  const d = S.detail;
+  const formats = [["pdf", "PDF", "Para enviar o archivar"], ["docx", "Word", ".docx editable"], ["md", "Markdown", ".md para Notion, Jira…"]];
+  const parts = [
+    ["acta", "Acta", !!d.acta.trim()],
+    ["resumen", "Resumen", !!d.resumen.trim()],
+    ["transcript", "Transcripción completa", d.transcript.length > 0],
+    ["notes", "Mis notas", !!d.notes.trim()],
+  ];
+  let format = localStorage.getItem?.("minuta.export.format") || "pdf";
+  return modal((box, close) => {
+    box.classList.add("wide");
+    const fmtBox = el("div", { class: "fmt-grid", role: "radiogroup", "aria-label": "Formato" });
+    const drawFormats = () => fmtBox.replaceChildren(...formats.map(([v, name, hint]) =>
+      el("label", { class: `fmt ${format === v ? "on" : ""}` },
+        el("span", { class: "name" }, el("input", { type: "radio", name: "fmt", checked: format === v, onchange: () => { format = v; drawFormats(); } }), name),
+        el("span", { class: "hint" }, hint))));
+    drawFormats();
+    const checks = parts.map(([key, label, available]) => {
+      const input = el("input", { type: "checkbox", checked: available && (key === "acta" || key === "resumen" || (!d.acta.trim() && key === "transcript")), disabled: !available });
+      return [key, input, el("label", { class: "check", style: available ? null : "opacity: .45" }, input, label, available ? null : el("span", { class: "muted", style: "font-size: 12px" }, " · vacío"))];
+    });
+    const openAfter = el("input", { type: "checkbox", checked: true });
+    const go = el("button", { class: "btn primary" }, "Exportar…");
+    go.onclick = async () => {
+      const inc = Object.fromEntries(checks.map(([k, input]) => [k, input.checked]));
+      if (!Object.values(inc).some(Boolean)) return toast("Elige al menos una parte para exportar");
+      try { localStorage.setItem("minuta.export.format", format); } catch { /* sin almacenamiento */ }
+      go.disabled = true;
+      try {
+        const path = await call("export_meeting", { id: d.meta.id, format, ...inc, open: openAfter.checked });
+        if (path) { close(true); toast(`Exportado: ${path}`); } else { go.disabled = false; }
+      } catch {
+        go.disabled = false;
+      }
+    };
+    box.append(
+      el("div", { style: "display: flex; flex-direction: column; gap: 4px" },
+        el("h2", {}, "Exportar"), el("span", { class: "muted", style: "font-size: 13px" }, d.meta.title)),
+      el("div", { class: "field" }, "Formato", fmtBox),
+      el("div", { class: "field" }, "Incluir", ...checks.map((c) => c[2])),
+      el("label", { class: "check" }, openAfter, "Abrir el archivo al terminar"),
+      el("div", { class: "modal-actions" }, el("button", { class: "btn", onclick: () => close(false) }, "Cancelar"), go));
+  });
+}
+
 // ------------------------------------------------------------------ grabación
 
 let recPoll = null;
@@ -999,8 +1223,10 @@ function showView(name) {
   $("view-meetings").classList.toggle("hidden", name !== "meetings");
   $("view-recording").classList.toggle("hidden", name !== "recording");
   $("view-templates").classList.toggle("hidden", name !== "templates");
+  $("view-settings").classList.toggle("hidden", name !== "settings");
   $("nav-meetings").classList.toggle("active", name === "meetings");
   $("nav-templates").classList.toggle("active", name === "templates");
+  $("nav-settings").classList.toggle("active", name === "settings");
 }
 
 function renderRecordButton(levels) {
@@ -1023,17 +1249,31 @@ async function fillRecTemplates(selectedId) {
   sel.replaceChildren(...S.templates.map((t) => el("option", { value: t.id, selected: t.id === selectedId }, t.name)));
 }
 
-async function startRecording() {
+async function startRecording(title) {
   if (S.recording) return showRecording();
-  const id = await call("start_recording", { title: null });
+  title = typeof title === "string" ? title : "";
+  const id = await call("start_recording", { title: title || null });
   S.recording = { id };
-  $("rec-title").value = "";
+  $("rec-title").value = title;
   $("rec-notes").value = "";
   S.recTemplateTouched = false;
-  const def = await invoke("template_for_title", { title: "" });
+  const def = await invoke("template_for_title", { title });
   await fillRecTemplates(def.id);
   showRecording();
   loadList();
+}
+
+/** Atajo global o menú de la bandeja: empieza o para sin tener que abrir la ventana. */
+async function toggleRecording() {
+  const hidden = document.visibilityState === "hidden";
+  const shortcut = S.settings?.settings.shortcut;
+  if (S.recording) {
+    await stopRecording();
+    if (hidden) invoke("notify_info", { title: "Grabación detenida", text: "Minuta está generando la transcripción y el acta." });
+  } else {
+    await startRecording();
+    if (hidden) invoke("notify_info", { title: "Grabando", text: shortcut ? `Pulsa ${shortcut} para detener.` : "Abre Minuta para detener." });
+  }
 }
 
 function showRecording() {
@@ -1195,6 +1435,7 @@ function wire() {
   $("record-btn").onclick = guard(startRecording);
   $("nav-meetings").onclick = guard(() => { showView("meetings"); loadList(); });
   $("nav-templates").onclick = async () => { if (S.view === "templates" || (await leaveTemplate())) showTemplates(); };
+  $("nav-settings").onclick = guard(showSettings);
   $("tpl-new").onclick = newTemplate;
   $("rec-stop").onclick = stopRecording;
   $("rec-discard").onclick = discardRecording;
@@ -1207,8 +1448,23 @@ function wire() {
   };
 }
 
+function listenBackground() {
+  if (!tauri?.event) return;
+  // Avisos de reunión, atajo global y menú de la bandeja (ver background.rs).
+  tauri.event.listen("ui-start-recording", (e) => { if (!S.recording) startRecording(e.payload || ""); });
+  tauri.event.listen("ui-stop-recording", () => { if (S.recording) stopRecording(); });
+  tauri.event.listen("ui-toggle-recording", () => toggleRecording());
+}
+
 async function boot() {
   wire();
+  listenBackground();
+  try {
+    S.settings = await invoke("get_settings");
+    applyTheme(S.settings.settings.theme);
+  } catch {
+    applyTheme("system");
+  }
   S.info = await invoke("app_info");
   if (S.info.whisper_ready) await showApp();
   else showSetup();

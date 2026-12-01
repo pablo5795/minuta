@@ -1,4 +1,4 @@
-MINUTA 0.2 - Grabación, transcripción, actas y resúmenes de reuniones en local
+MINUTA 0.3 - Grabación, transcripción, actas y resúmenes de reuniones en local
 =============================================================
 
 Cómo empezar
@@ -11,14 +11,26 @@ Cómo empezar
 No separes Minuta.exe de la carpeta "llama": ahí está el motor de IA.
 
 Cómo grabar
-- Pulsa "Nueva grabación" cuando empiece la reunión (Teams, Zoom, Meet en el
-  navegador... da igual: se graba lo que suena en tu equipo).
+- Cuando empieza una reunión en Teams, Zoom, Webex, Slack o el navegador
+  (Meet, Zoom web, Teams web), Minuta muestra un aviso abajo a la derecha:
+  pulsa "Grabar". Al terminar la reunión te pregunta si quieres detenerla.
+- También puedes pulsar "Nueva grabación" o el atajo Ctrl+Alt+R (funciona
+  aunque Minuta esté oculta). Se graba lo que suena en tu equipo.
 - Usa auriculares: así tu voz (micrófono) y la de los demás (audio del
   sistema) quedan separadas y no se duplican.
 - Elige la plantilla del acta (se propone sola según el título).
 - Al terminar, pulsa "Detener y generar acta". Primero se transcribe y luego
   se generan el acta y el resumen, todo en tu equipo. Tarda según la duración
   de la reunión y la potencia del PC; puedes seguir trabajando mientras tanto.
+
+Segundo plano
+Al cerrar la ventana, Minuta sigue en la bandeja (junto al reloj) para avisarte
+de las reuniones. Para salir del todo: clic derecho en el icono > Salir.
+Todo esto se cambia en Ajustes.
+
+Exportar
+En cada reunión, botón "Exportar": PDF, Word o Markdown, eligiendo si incluir
+el acta, el resumen, la transcripción y tus notas.
 
 Dónde se guarda todo
 - Reuniones: Documentos\Minuta\Reuniones (una carpeta por reunión, con el

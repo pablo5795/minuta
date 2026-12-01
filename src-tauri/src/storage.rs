@@ -103,12 +103,96 @@ pub fn app_data_dir() -> PathBuf {
         .join("Minuta")
 }
 
-pub fn meetings_root() -> PathBuf {
+pub fn default_meetings_root() -> PathBuf {
     dirs::document_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir)
         .join("Minuta")
         .join("Reuniones")
+}
+
+/// Carpeta de reuniones: la elegida en Ajustes o la predeterminada.
+pub fn meetings_root() -> PathBuf {
+    crate::models::load_config()
+        .meetings_dir
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(default_meetings_root)
+}
+
+/// Lleva todas las reuniones a `new_root`. Usa `rename` (instantáneo en el
+/// mismo disco) y, si la carpeta está en otro disco, copia y borra.
+pub fn move_meetings(new_root: &Path) -> Result<usize> {
+    let old_root = meetings_root();
+    fs::create_dir_all(new_root)?;
+    if same_dir(&old_root, new_root) {
+        return Ok(0);
+    }
+    let mut moved = 0;
+    if let Ok(entries) = fs::read_dir(&old_root) {
+        for e in entries.flatten() {
+            let from = e.path();
+            if !from.join(META).exists() {
+                continue;
+            }
+            let to = new_root.join(e.file_name());
+            if to.exists() {
+                bail!("Ya existe {} en la carpeta nueva", to.display());
+            }
+            if fs::rename(&from, &to).is_err() {
+                copy_dir(&from, &to)?;
+                fs::remove_dir_all(&from)?;
+            }
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    fs::create_dir_all(to)?;
+    for e in fs::read_dir(from)?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            copy_dir(&p, &to.join(e.file_name()))?;
+        } else {
+            fs::copy(&p, to.join(e.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Borra el audio (no la transcripción, el acta ni el resumen) de las reuniones
+/// más antiguas que `days` días. Devuelve cuántas se han limpiado.
+pub fn prune_audio(days: u32) -> usize {
+    if days == 0 {
+        return 0;
+    }
+    let limit = Local::now() - chrono::Duration::days(days as i64);
+    let mut n = 0;
+    for meta in list_meetings() {
+        if meta.created_at >= limit || meta.status != Status::Ready {
+            continue;
+        }
+        let Ok(dir) = meeting_dir(&meta.id) else { continue };
+        let mut any = false;
+        for f in [MIC, SYSTEM, MIX] {
+            if fs::remove_file(dir.join(f)).is_ok() {
+                any = true;
+            }
+        }
+        if any {
+            n += 1;
+        }
+    }
+    n
 }
 
 /// Solo se aceptan ids generados por la app, para que nunca se salga de la carpeta.

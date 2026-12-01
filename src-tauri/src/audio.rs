@@ -322,6 +322,46 @@ fn open_track(
     }
 }
 
+/// El dispositivo con ese nombre o, si no está, el predeterminado.
+fn pick_device(host: &cpal::Host, input: bool, name: Option<&str>) -> Option<cpal::Device> {
+    if let Some(name) = name {
+        let found = if input {
+            host.input_devices().ok().and_then(|mut it| it.find(|d| device_name(d) == name))
+        } else {
+            host.output_devices().ok().and_then(|mut it| it.find(|d| device_name(d) == name))
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    }
+}
+
+#[derive(serde::Serialize, Clone, Debug, Default)]
+pub struct DeviceList {
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+}
+
+/// Nombres de los micrófonos y salidas de audio disponibles.
+pub fn list_devices() -> DeviceList {
+    let host = cpal::default_host();
+    let names = |it: Option<Vec<cpal::Device>>| {
+        let mut v: Vec<String> = it.unwrap_or_default().iter().map(device_name).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    DeviceList {
+        inputs: names(host.input_devices().ok().map(|i| i.collect())),
+        outputs: names(host.output_devices().ok().map(|i| i.collect())),
+    }
+}
+
 fn device_name(d: &cpal::Device) -> String {
     d.description()
         .map(|x| x.name().to_string())
@@ -356,7 +396,9 @@ pub struct Levels {
 
 impl Recorder {
     /// Empieza a grabar en `dir`. Falla solo si no se puede abrir ninguna pista.
-    pub fn start(dir: &Path) -> Result<Self> {
+    /// Empieza a grabar en `dir` con el micrófono y la salida indicados
+    /// (por nombre; None o uno que ya no existe = el predeterminado de Windows).
+    pub fn start(dir: &Path, mic: Option<String>, output: Option<String>) -> Result<Self> {
         let shared = Arc::new(Shared {
             timeline: Mutex::new(Timeline::new(Instant::now())),
             paused: AtomicBool::new(false),
@@ -383,7 +425,7 @@ impl Recorder {
                 warning: None,
             };
 
-            match host.default_input_device() {
+            match pick_device(&host, true, mic.as_deref()) {
                 Some(d) => match open_track(&d, true, mic_path.clone(), thread_shared.clone()) {
                     Ok(t) => {
                         names.mic = Some(device_name(&d));
@@ -393,7 +435,7 @@ impl Recorder {
                 },
                 None => warnings.push("No hay micrófono".into()),
             }
-            match host.default_output_device() {
+            match pick_device(&host, false, output.as_deref()) {
                 Some(d) => match open_track(&d, false, sys_path.clone(), thread_shared.clone()) {
                     Ok(t) => {
                         names.system = Some(device_name(&d));

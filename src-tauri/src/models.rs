@@ -89,13 +89,52 @@ pub fn recommended_whisper() -> &'static str {
 
 // ------------------------------------------------------------------ ajustes
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+/// Ajustes de la app (`%LOCALAPPDATA%\Minuta\ajustes.json`). Todos los campos
+/// tienen valor por defecto, así que los ficheros de versiones anteriores sirven.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct Config {
     /// Modelo de Whisper elegido (en la fase 1 se llamaba "model").
     #[serde(alias = "model")]
     pub whisper: Option<String>,
-    #[serde(default)]
     pub llm: Option<String>,
+    /// Micrófono y salida de audio a capturar (None = los predeterminados de Windows).
+    pub mic_device: Option<String>,
+    pub output_device: Option<String>,
+    /// Detectar reuniones y preguntar si grabar.
+    pub detect: bool,
+    /// Apps vigiladas: "teams", "zoom", "browser", "webex", "slack".
+    pub detect_apps: Vec<String>,
+    /// Atajo global para empezar o parar ("Ctrl+Alt+R"); None = desactivado.
+    pub shortcut: Option<String>,
+    /// "system", "light" o "dark".
+    pub theme: String,
+    pub autostart: bool,
+    /// Al cerrar la ventana, seguir en la bandeja para detectar reuniones.
+    pub background: bool,
+    /// Carpeta de reuniones (None = Documentos\Minuta\Reuniones).
+    pub meetings_dir: Option<String>,
+    /// Borrar el audio de las reuniones pasados estos días (0 = nunca).
+    pub audio_retention_days: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            whisper: None,
+            llm: None,
+            mic_device: None,
+            output_device: None,
+            detect: true,
+            detect_apps: vec!["teams".into(), "zoom".into(), "browser".into()],
+            shortcut: Some("Ctrl+Alt+R".into()),
+            theme: "system".into(),
+            autostart: false,
+            background: true,
+            meetings_dir: None,
+            audio_retention_days: 0,
+        }
+    }
 }
 
 impl Config {

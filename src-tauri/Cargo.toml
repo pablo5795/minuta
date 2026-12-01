@@ -1,6 +1,6 @@
 [package]
 name = "minuta"
-version = "0.1.0"
+version = "0.3.0"
 description = "Graba, transcribe y resume reuniones en local"
 edition = "2021"
 
@@ -12,7 +12,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
@@ -25,6 +25,10 @@ futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util"] }
 dirs = "6"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+docx-rs = "0.4"
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4"] }
 
@@ -40,3 +44,7 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }

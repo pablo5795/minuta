@@ -46,6 +46,10 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>
         Plantillas
       </button>
+      <button class="nav-item" id="nav-settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9 7 7M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+        Ajustes
+      </button>
       <div class="sidebar-foot">
         <div style="display: flex; align-items: center; gap: 8px" id="foot-status"><span class="dot ok"></span>Listo · 100 % local</div>
         <div id="foot-model"></div>
@@ -81,6 +85,11 @@
         <section class="detail" aria-label="Editar plantilla">
           <div class="detail-inner" id="tpl-editor" style="gap: 20px"></div>
         </section>
+      </div>
+
+      <!-- Ajustes -->
+      <div id="view-settings" class="detail hidden" style="flex: 1">
+        <div class="settings" id="settings"></div>
       </div>
 
       <!-- Grabando -->

@@ -1,6 +1,9 @@
 mod applog;
 mod audio;
+mod background;
+mod detect;
 mod docs;
+mod export;
 mod llm;
 mod models;
 mod storage;
@@ -339,6 +342,7 @@ struct MeetingView {
     resumen: String,
     template: Template,
     audio_path: Option<String>,
+    has_audio: bool,
 }
 
 #[tauri::command]
@@ -362,6 +366,7 @@ fn get_meeting(id: String) -> CmdResult<MeetingView> {
         resumen: storage::load_doc(&id, "resumen").map_err(err)?,
         template: template_for(&meta),
         audio_path: mix.exists().then(|| mix.display().to_string()),
+        has_audio: dir.join(storage::MIC).exists() || dir.join(storage::SYSTEM).exists(),
         meta,
     })
 }
@@ -516,6 +521,145 @@ fn template_for_title(title: String) -> Template {
     templates::for_title(&title)
 }
 
+// ------------------------------------------------------------------ comandos: ajustes
+
+#[derive(Serialize)]
+struct SettingsView {
+    settings: models::Config,
+    devices: audio::DeviceList,
+    meetings_dir: String,
+    default_meetings_dir: String,
+}
+
+#[tauri::command]
+fn get_settings() -> SettingsView {
+    SettingsView {
+        settings: models::load_config(),
+        devices: audio::list_devices(),
+        meetings_dir: storage::meetings_root().display().to_string(),
+        default_meetings_dir: storage::default_meetings_root().display().to_string(),
+    }
+}
+
+#[tauri::command]
+fn save_settings(app: tauri::AppHandle, settings: models::Config) -> CmdResult<models::Config> {
+    let old = models::load_config();
+    let mut new = settings;
+    // Estos se cambian con sus propios comandos (descarga de modelos, carpeta).
+    new.whisper = old.whisper.clone();
+    new.llm = old.llm.clone();
+    new.meetings_dir = old.meetings_dir.clone();
+    new.detect_apps.retain(|a| ["teams", "zoom", "browser", "webex", "slack"].contains(&a.as_str()));
+    if !["system", "light", "dark"].contains(&new.theme.as_str()) {
+        new.theme = "system".into();
+    }
+    if new.shortcut != old.shortcut {
+        if let Err(e) = background::apply_shortcut(&app, new.shortcut.as_deref()) {
+            let _ = background::apply_shortcut(&app, old.shortcut.as_deref());
+            return Err(e.to_string());
+        }
+    }
+    if new.autostart != old.autostart {
+        background::set_autostart(new.autostart).map_err(err)?;
+    }
+    models::save_config(&new).map_err(err)?;
+    if new.audio_retention_days != 0 && new.audio_retention_days != old.audio_retention_days {
+        let days = new.audio_retention_days;
+        std::thread::spawn(move || storage::prune_audio(days));
+    }
+    Ok(new)
+}
+
+/// Elige otra carpeta para las reuniones y lleva allí las que ya hay.
+#[tauri::command]
+async fn choose_meetings_dir(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    if state.recorder.lock().unwrap().is_some() || !state.processing.lock().unwrap().is_empty() {
+        return Err("Espera a que termine la grabación o el procesado antes de cambiar la carpeta".into());
+    }
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Carpeta para las reuniones")
+        .set_directory(storage::meetings_root())
+        .blocking_pick_folder();
+    let Some(dir) = picked.and_then(|p| p.as_path().map(|p| p.to_path_buf())) else {
+        return Ok(None);
+    };
+    let moved = storage::move_meetings(&dir).map_err(err)?;
+    let mut cfg = models::load_config();
+    cfg.meetings_dir = Some(dir.display().to_string());
+    models::save_config(&cfg).map_err(err)?;
+    let _ = app.asset_protocol_scope().allow_directory(&dir, true);
+    applog::write(&format!("Carpeta de reuniones cambiada a {} ({moved} movidas)", dir.display()));
+    Ok(Some(dir.display().to_string()))
+}
+
+// ------------------------------------------------------------------ comandos: exportar
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn export_meeting(
+    app: tauri::AppHandle,
+    id: String,
+    format: String,
+    acta: bool,
+    resumen: bool,
+    transcript: bool,
+    notes: bool,
+    open: bool,
+) -> CmdResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let meta = storage::load_meta(&id).map_err(err)?;
+    let (ext, filter) = match format.as_str() {
+        "md" => ("md", "Markdown"),
+        "docx" => ("docx", "Documento de Word"),
+        "pdf" => ("pdf", "PDF"),
+        _ => return Err("Formato no válido".into()),
+    };
+    let dir = storage::default_meetings_root()
+        .parent()
+        .map(|p| p.join("Exportaciones"))
+        .unwrap_or_else(storage::default_meetings_root);
+    let _ = std::fs::create_dir_all(&dir);
+    let picked = app
+        .dialog()
+        .file()
+        .set_title("Exportar reunión")
+        .set_directory(&dir)
+        .set_file_name(format!("{}.{ext}", export::file_stem(&meta)))
+        .add_filter(filter, &[ext])
+        .blocking_save_file();
+    let Some(mut path) = picked.and_then(|p| p.as_path().map(|p| p.to_path_buf())) else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension(ext);
+    }
+    let template = template_for(&meta);
+    let acta_text = storage::load_doc(&id, "acta").map_err(err)?;
+    let resumen_text = storage::load_doc(&id, "resumen").map_err(err)?;
+    let segments = storage::load_transcript(&id).map_err(err)?;
+    let notes_text = storage::load_notes(&id).map_err(err)?;
+    let src = export::Source {
+        meta: &meta,
+        template_name: &template.name,
+        acta: &acta_text,
+        resumen: &resumen_text,
+        transcript: &segments,
+        notes: &notes_text,
+    };
+    let inc = export::Include { acta, resumen, transcript, notes };
+    export::export(&src, &inc, ext, &path).map_err(err)?;
+    if open {
+        #[cfg(target_os = "windows")]
+        let _ = std::process::Command::new("explorer").arg(&path).spawn();
+        #[cfg(not(target_os = "windows"))]
+        let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+    }
+    Ok(Some(path.display().to_string()))
+}
+
 // ------------------------------------------------------------------ comandos: grabación
 
 #[derive(Serialize)]
@@ -535,7 +679,8 @@ fn start_recording(state: State<'_, AppState>, title: Option<String>) -> CmdResu
     }
     let meta = storage::create_meeting(title.as_deref().unwrap_or("")).map_err(err)?;
     let dir = storage::meeting_dir(&meta.id).map_err(err)?;
-    match audio::Recorder::start(&dir) {
+    let cfg = models::load_config();
+    match audio::Recorder::start(&dir, cfg.mic_device, cfg.output_device) {
         Ok(rec) => {
             *slot = Some((meta.id.clone(), rec));
             Ok(meta.id)
@@ -630,12 +775,56 @@ pub fn run() {
     let queue = worker(processing.clone(), Arc::new(Mutex::new(engine)));
 
     tauri::Builder::default()
+        // Si ya está abierta (por ejemplo, arrancó con Windows), se muestra esa.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| background::show_main(app)))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(background::shortcut_plugin())
         .manage(AppState {
             recorder: Mutex::new(None),
             processing,
             queue: Mutex::new(queue),
             download: Arc::new(models::Download::default()),
             llm_child,
+        })
+        .manage(background::NoticeState::default())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let cfg = models::load_config();
+            let _ = app.asset_protocol_scope().allow_directory(storage::meetings_root(), true);
+            if let Err(e) = background::setup_tray(&handle) {
+                applog::write(&format!("No se pudo crear el icono de la bandeja: {e}"));
+            }
+            if let Err(e) = background::apply_shortcut(&handle, cfg.shortcut.as_deref()) {
+                applog::write(&e.to_string());
+            }
+            // Al arrancar con Windows se queda en la bandeja.
+            if !std::env::args().any(|a| a == "--minimized") {
+                background::show_main(&handle);
+            }
+            background::start_monitor(handle.clone(), |app| {
+                app.state::<AppState>().recorder.lock().unwrap().is_some()
+            });
+            let days = cfg.audio_retention_days;
+            std::thread::spawn(move || {
+                let n = storage::prune_audio(days);
+                if n > 0 {
+                    applog::write(&format!("Audio borrado de {n} reuniones antiguas"));
+                }
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    if models::load_config().background {
+                        // Sigue en la bandeja para detectar reuniones.
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        window.app_handle().exit(0);
+                    }
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -660,6 +849,13 @@ pub fn run() {
             save_template,
             delete_template,
             template_for_title,
+            get_settings,
+            save_settings,
+            choose_meetings_dir,
+            export_meeting,
+            background::notice_info,
+            background::notice_action,
+            background::notify_info,
             start_recording,
             recording_status,
             pause_recording,

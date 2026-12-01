@@ -4,7 +4,7 @@ App de escritorio para Windows que graba reuniones (Teams, Zoom, Meet, lo que
 sea), las transcribe en local con whisper.cpp y genera el acta y el resumen
 con un modelo de lenguaje local (llama.cpp + Qwen3 4B). Nada sale del equipo.
 
-## Estado: fase 2
+## Estado: fase 3
 
 - [x] Grabación de micrófono ("Yo") y audio del sistema ("Otros") en pistas separadas (WASAPI loopback)
 - [x] Pausar, reanudar, descartar; notas rápidas durante la grabación
@@ -21,7 +21,10 @@ con un modelo de lenguaje local (llama.cpp + Qwen3 4B). Nada sale del equipo.
 - [x] Aviso cuando la transcripción cambia después de generar el acta
 - [x] GPU con Vulkan (NVIDIA, AMD, Intel) para Whisper y para el modelo de IA, con vuelta a la CPU si falla
 - [x] Whisper en una sola pasada por pista, sin silencios, y con el modelo cargado entre reuniones
-- [ ] Fase 3: detección de reuniones, exportar a Markdown/Word/PDF, ajustes, atajo global
+- [x] Detección de reuniones (Teams, Zoom, Webex, Slack y navegador) con aviso al empezar y al terminar
+- [x] Exportar a Markdown, Word y PDF (acta, resumen, transcripción y notas, a elegir)
+- [x] Ajustes: micrófono y salida, apps vigiladas, atajo, modelos, carpeta, borrado de audio, tema
+- [x] Segundo plano: icono en la bandeja, atajo global (Ctrl+Alt+R), inicio con Windows
 
 ## Estructura
 
@@ -35,6 +38,9 @@ src-tauri/src/
   templates.rs      plantillas del acta
   llm.rs            arranque y parada de llama-server
   docs.rs           prompts y generación del acta y del resumen
+  detect.rs         detección de reuniones (registro de uso del micrófono + ventanas)
+  background.rs     bandeja, atajo global, avisos, inicio con Windows
+  export.rs         Markdown, Word y PDF (el PDF sin librerías, con Helvetica)
   storage.rs        reuniones en Documentos\Minuta\Reuniones
   lib.rs            comandos que llama la interfaz y cola de trabajos
 ```

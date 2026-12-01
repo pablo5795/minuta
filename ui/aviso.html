@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Minuta</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    html, body { background: transparent; }
+    .aviso {
+      position: fixed; inset: 0; margin: 0; border-radius: 10px; padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 10px; box-sizing: border-box;
+    }
+    .aviso-head { display: flex; align-items: center; justify-content: space-between; }
+    .aviso-brand { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .aviso-brand .logo { width: 18px; height: 18px; border-radius: 5px; font-size: 11px; }
+    .aviso-title { font-weight: 600; line-height: 1.35; }
+    .aviso-text { font-size: 13px; color: var(--muted); line-height: 1.4; }
+    .aviso-actions { margin-top: auto; display: flex; gap: 8px; }
+    .aviso-actions .btn { flex: 1; justify-content: center; height: 38px; }
+  </style>
+</head>
+<body>
+  <div class="card aviso" role="alertdialog" aria-labelledby="aviso-title">
+    <div class="aviso-head">
+      <div class="aviso-brand"><span class="logo">M</span>Minuta</div>
+      <button class="btn ghost icon-btn" id="aviso-close" aria-label="Cerrar">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 4px">
+      <span class="aviso-title" id="aviso-title"></span>
+      <span class="aviso-text" id="aviso-text"></span>
+    </div>
+    <div class="aviso-actions" id="aviso-actions"></div>
+  </div>
+  <script src="aviso.js"></script>
+</body>
+</html>
