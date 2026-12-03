@@ -549,7 +549,8 @@ fn save_settings(app: tauri::AppHandle, settings: models::Config) -> CmdResult<m
     new.whisper = old.whisper.clone();
     new.llm = old.llm.clone();
     new.meetings_dir = old.meetings_dir.clone();
-    new.detect_apps.retain(|a| ["teams", "zoom", "browser", "webex", "slack"].contains(&a.as_str()));
+    new.detect_apps
+        .retain(|a| ["teams", "zoom", "browser", "webex", "slack"].contains(&a.as_str()));
     if !["system", "light", "dark"].contains(&new.theme.as_str()) {
         new.theme = "system".into();
     }
@@ -572,10 +573,15 @@ fn save_settings(app: tauri::AppHandle, settings: models::Config) -> CmdResult<m
 
 /// Elige otra carpeta para las reuniones y lleva allí las que ya hay.
 #[tauri::command]
-async fn choose_meetings_dir(app: tauri::AppHandle, state: State<'_, AppState>) -> CmdResult<Option<String>> {
+async fn choose_meetings_dir(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> CmdResult<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     if state.recorder.lock().unwrap().is_some() || !state.processing.lock().unwrap().is_empty() {
-        return Err("Espera a que termine la grabación o el procesado antes de cambiar la carpeta".into());
+        return Err(
+            "Espera a que termine la grabación o el procesado antes de cambiar la carpeta".into(),
+        );
     }
     let picked = app
         .dialog()
@@ -591,7 +597,10 @@ async fn choose_meetings_dir(app: tauri::AppHandle, state: State<'_, AppState>) 
     cfg.meetings_dir = Some(dir.display().to_string());
     models::save_config(&cfg).map_err(err)?;
     let _ = app.asset_protocol_scope().allow_directory(&dir, true);
-    applog::write(&format!("Carpeta de reuniones cambiada a {} ({moved} movidas)", dir.display()));
+    applog::write(&format!(
+        "Carpeta de reuniones cambiada a {} ({moved} movidas)",
+        dir.display()
+    ));
     Ok(Some(dir.display().to_string()))
 }
 
@@ -649,7 +658,12 @@ async fn export_meeting(
         transcript: &segments,
         notes: &notes_text,
     };
-    let inc = export::Include { acta, resumen, transcript, notes };
+    let inc = export::Include {
+        acta,
+        resumen,
+        transcript,
+        notes,
+    };
     export::export(&src, &inc, ext, &path).map_err(err)?;
     if open {
         #[cfg(target_os = "windows")]
@@ -776,7 +790,9 @@ pub fn run() {
 
     tauri::Builder::default()
         // Si ya está abierta (por ejemplo, arrancó con Windows), se muestra esa.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| background::show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            background::show_main(app)
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(background::shortcut_plugin())
         .manage(AppState {
@@ -790,7 +806,9 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let cfg = models::load_config();
-            let _ = app.asset_protocol_scope().allow_directory(storage::meetings_root(), true);
+            let _ = app
+                .asset_protocol_scope()
+                .allow_directory(storage::meetings_root(), true);
             if let Err(e) = background::setup_tray(&handle) {
                 applog::write(&format!("No se pudo crear el icono de la bandeja: {e}"));
             }
@@ -856,6 +874,7 @@ pub fn run() {
             background::notice_info,
             background::notice_action,
             background::notify_info,
+            background::detection_check,
             start_recording,
             recording_status,
             pause_recording,

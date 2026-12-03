@@ -2572,7 +2572,7 @@ dependencies = [
 
 [[package]]
 name = "minuta"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2594,6 +2594,7 @@ dependencies = [
  "tokio",
  "uuid",
  "whisper-rs",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "winreg",
 ]

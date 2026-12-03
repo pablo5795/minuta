@@ -60,8 +60,9 @@ pub fn show_notice(app: &AppHandle, notice: Notice) {
         let y = (wa.position.y as f64 + wa.size.height as f64) / s - NOTICE_H - 16.0;
         builder = builder.position(x, y);
     }
-    if let Err(e) = builder.build() {
-        crate::applog::write(&format!("No se pudo mostrar el aviso: {e}"));
+    match builder.build() {
+        Ok(_) => crate::applog::write("Aviso mostrado"),
+        Err(e) => crate::applog::write(&format!("No se pudo mostrar el aviso: {e}")),
     }
 }
 
@@ -102,22 +103,72 @@ pub fn notice_action(app: AppHandle, action: String) {
 }
 
 /// Aviso breve (por ejemplo, al empezar a grabar con el atajo y la ventana oculta).
+/// Asíncrono: crear una ventana desde un comando síncrono bloquea Tauri en Windows.
 #[tauri::command]
-pub fn notify_info(app: AppHandle, title: String, text: String) {
-    show_notice(&app, Notice { kind: "info".into(), title, text, label: String::new() });
+pub async fn notify_info(app: AppHandle, title: String, text: String) {
+    show_notice(
+        &app,
+        Notice {
+            kind: "info".into(),
+            title,
+            text,
+            label: String::new(),
+        },
+    );
 }
 
 // ------------------------------------------------------------------ vigilancia de reuniones
+
+#[derive(Serialize)]
+pub struct DetectionCheck {
+    pub snapshot: detect::Snapshot,
+    pub found: Option<detect::Detected>,
+    pub enabled: bool,
+}
+
+/// Botón «Comprobar ahora» de Ajustes: qué ve Minuta en este momento.
+#[tauri::command]
+pub async fn detection_check() -> DetectionCheck {
+    let cfg = models::load_config();
+    let (snapshot, found) = detect::detect_now(&cfg.detect_apps);
+    DetectionCheck {
+        snapshot,
+        found,
+        enabled: cfg.detect,
+    }
+}
 
 /// Cada 3 s mira si hay una reunión (programa de reuniones usando el
 /// micrófono) y avisa al empezar y al terminar.
 pub fn start_monitor(app: AppHandle, is_recording: impl Fn(&AppHandle) -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let mut tracker = Tracker::default();
+        let mut last_seen = String::new();
         loop {
             std::thread::sleep(Duration::from_secs(3));
             let cfg = models::load_config();
-            let now = if cfg.detect { detect::detect_now(&cfg.detect_apps) } else { None };
+            let now = if cfg.detect {
+                let (snap, found) = detect::detect_now(&cfg.detect_apps);
+                // Se anota cada cambio para poder ver luego por qué saltó o no el aviso.
+                let seen = snap.describe();
+                if seen != last_seen {
+                    let extra = snap
+                        .error
+                        .as_deref()
+                        .map(|e| format!(" (la consulta de audio falló: {e})"))
+                        .unwrap_or_default();
+                    let verdict = match &found {
+                        Some(d) => format!(" → reunión en {}", d.label),
+                        None if snap.users.is_empty() => String::new(),
+                        None => " → ninguna app de reuniones activada en Ajustes".into(),
+                    };
+                    crate::applog::write(&format!("Detección: {seen}{verdict}{extra}"));
+                    last_seen = seen;
+                }
+                found
+            } else {
+                None
+            };
             let recording = is_recording(&app);
             match tracker.update(now, recording, 3) {
                 Some(Event::Started(d)) => {
@@ -127,23 +178,29 @@ pub fn start_monitor(app: AppHandle, is_recording: impl Fn(&AppHandle) -> bool +
                     } else {
                         format!("Reunión detectada en {}", d.label)
                     };
-                    show_notice(&app, Notice {
-                        kind: "start".into(),
-                        title: place,
-                        text: "¿Quieres grabarla y generar el acta?".into(),
-                        label: d.label,
-                    });
+                    show_notice(
+                        &app,
+                        Notice {
+                            kind: "start".into(),
+                            title: place,
+                            text: "¿Quieres grabarla y generar el acta?".into(),
+                            label: d.label,
+                        },
+                    );
                 }
                 Some(Event::Ended(d)) => {
                     crate::applog::write(&format!("Reunión terminada: {}", d.label));
                     let pending = app.state::<NoticeState>().0.lock().unwrap().clone();
                     if recording {
-                        show_notice(&app, Notice {
-                            kind: "end".into(),
-                            title: format!("Parece que la reunión de {} ha terminado", d.label),
-                            text: "¿Detener la grabación y generar el acta?".into(),
-                            label: d.label,
-                        });
+                        show_notice(
+                            &app,
+                            Notice {
+                                kind: "end".into(),
+                                title: format!("Parece que la reunión de {} ha terminado", d.label),
+                                text: "¿Detener la grabación y generar el acta?".into(),
+                                label: d.label,
+                            },
+                        );
                     } else if pending.map(|n| n.kind == "start").unwrap_or(false) {
                         // Nadie contestó al aviso y la reunión ya acabó.
                         close_notice(&app);
@@ -159,7 +216,13 @@ pub fn start_monitor(app: AppHandle, is_recording: impl Fn(&AppHandle) -> bool +
 
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Abrir Minuta", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Empezar o detener la grabación", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(
+        app,
+        "toggle",
+        "Empezar o detener la grabación",
+        true,
+        None::<&str>,
+    )?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Salir de Minuta", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &toggle, &sep, &quit])?;
@@ -176,7 +239,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
                 show_main(tray.app_handle());
             }
         });
@@ -194,7 +262,11 @@ pub fn apply_shortcut(app: &AppHandle, shortcut: Option<&str>) -> anyhow::Result
     let gs = app.global_shortcut();
     gs.unregister_all()?;
     if let Some(s) = shortcut.filter(|s| !s.trim().is_empty()) {
-        gs.register(s).map_err(|e| anyhow::anyhow!("No se pudo usar el atajo «{s}»: {e}. Puede que otro programa lo esté usando."))?;
+        gs.register(s).map_err(|e| {
+            anyhow::anyhow!(
+                "No se pudo usar el atajo «{s}»: {e}. Puede que otro programa lo esté usando."
+            )
+        })?;
     }
     Ok(())
 }

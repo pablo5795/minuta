@@ -181,7 +181,9 @@ pub fn prune_audio(days: u32) -> usize {
         if meta.created_at >= limit || meta.status != Status::Ready {
             continue;
         }
-        let Ok(dir) = meeting_dir(&meta.id) else { continue };
+        let Ok(dir) = meeting_dir(&meta.id) else {
+            continue;
+        };
         let mut any = false;
         for f in [MIC, SYSTEM, MIX] {
             if fs::remove_file(dir.join(f)).is_ok() {

@@ -326,9 +326,13 @@ fn open_track(
 fn pick_device(host: &cpal::Host, input: bool, name: Option<&str>) -> Option<cpal::Device> {
     if let Some(name) = name {
         let found = if input {
-            host.input_devices().ok().and_then(|mut it| it.find(|d| device_name(d) == name))
+            host.input_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| device_name(d) == name))
         } else {
-            host.output_devices().ok().and_then(|mut it| it.find(|d| device_name(d) == name))
+            host.output_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| device_name(d) == name))
         };
         if found.is_some() {
             return found;

@@ -1064,6 +1064,7 @@ function renderSettings() {
           type: "checkbox", checked: c.detect_apps.includes(id),
           onchange: (e) => saveSettings({ detect_apps: e.target.checked ? [...c.detect_apps, id] : c.detect_apps.filter((a) => a !== id) }),
         }), label))),
+    detectionCheckRow(),
     el("div", { class: "set-row" },
       el("div", { style: "display: flex; flex-direction: column; gap: 2px" },
         el("span", {}, "Atajo global para empezar o parar"),
@@ -1261,6 +1262,55 @@ async function startRecording(title) {
   await fillRecTemplates(def.id);
   showRecording();
   loadList();
+}
+
+/** Fila de Ajustes que enseña qué ve Minuta ahora mismo, para entender por qué salta o no el aviso. */
+function detectionCheckRow() {
+  const out = el("div", { class: "detect-out", hidden: true });
+  const exe = (key) => key.split(/[\\/#]/).pop();
+  const run = async () => {
+    btn.disabled = true;
+    try {
+      const r = await invoke("detection_check");
+      const { users, players, windows, source, error } = r.snapshot;
+      const lines = [];
+      const item = (u) => {
+        const name = exe(u.key);
+        const titles = windows.filter((w) => w.exe === name.toLowerCase()).map((w) => w.title);
+        return el("div", { class: "detect-item" }, el("strong", {}, name),
+          titles.length ? el("span", { class: "muted" }, ` · ${titles.join(" · ")}`) : null);
+      };
+      if (users.length) lines.push(el("div", {}, "Están usando el micrófono:"), ...users.map(item));
+      else lines.push(el("div", {}, "Ningún programa está usando el micrófono ahora mismo."));
+      if (players.length) lines.push(el("div", {}, "Apps de reuniones o navegadores reproduciendo sonido:"), ...players.map(item));
+      if (r.found) {
+        const how = r.found.by_sound ? " por el sonido (si suena unos segundos seguidos, preguntará)" : "";
+        lines.push(el("div", { class: "detect-ok" },
+          `Minuta lo reconoce como una reunión de ${r.found.label}${how}${r.enabled ? "." : ", pero la detección está desactivada."}`));
+      } else if (users.length || players.length) {
+        lines.push(el("div", { class: "detect-warn" }, "Nada de esto parece una reunión de las apps activadas arriba, así que no se preguntará."));
+      } else {
+        lines.push(el("div", { class: "muted" }, "Entra en la reunión y vuelve a comprobar. Sin micrófono, Minuta la reconoce por el sonido de la llamada."));
+      }
+      if (error) lines.push(el("div", { class: "muted" }, `Consulta de audio no disponible (${error}); se ha usado el registro de Windows.`));
+      else lines.push(el("div", { class: "muted" }, source === "audio" ? "Fuente: sesiones de audio de Windows." : "Fuente: registro de Windows."));
+      out.replaceChildren(...lines);
+      out.hidden = false;
+    } catch (e) {
+      out.replaceChildren(el("div", { class: "detect-warn" }, String(e)));
+      out.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  const btn = el("button", { class: "btn", onclick: run }, "Comprobar ahora");
+  return el("div", { style: "display: flex; flex-direction: column; gap: 10px" },
+    el("div", { class: "set-row" },
+      el("div", { style: "display: flex; flex-direction: column; gap: 2px" },
+        el("span", {}, "Comprobar la detección"),
+        el("span", { class: "muted" }, "Muestra qué programas usan el micrófono y si Minuta preguntaría por ellos.")),
+      btn),
+    out);
 }
 
 /** Atajo global o menú de la bandeja: empieza o para sin tener que abrir la ventana. */

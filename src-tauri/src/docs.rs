@@ -140,7 +140,8 @@ pub fn acta_instruction(t: &Template) -> String {
         }
     }
     s.push_str(
-        "Reglas: si una sección no tiene contenido, escribe «Ninguno.» debajo. \
+        "Reglas: si una sección no tiene contenido, escribe «Ninguno.» debajo; en una reunión corta \
+         lo normal es que casi todas las secciones queden así. No rellenes con suposiciones. \
          No añadas texto antes de la primera sección ni después de la última. \
          No uses negritas en los encabezados.",
     );
@@ -153,22 +154,44 @@ pub fn acta_instruction(t: &Template) -> String {
     s
 }
 
-pub fn summary_instruction(length: &str) -> String {
-    let (size, shape) = match length {
-        "breve" => ("entre 80 y 150 palabras", "uno o dos párrafos, sin encabezados"),
-        "detallado" => (
-            "entre 600 y 1.000 palabras",
-            "organizado por temas, con un encabezado de nivel 3 (###) por tema y uno o varios párrafos en cada uno. \
-             Incluye matices, argumentos y quién propuso o defendió cada cosa",
-        ),
-        _ => (
-            "entre 250 y 450 palabras",
-            "organizado por temas, con un encabezado de nivel 3 (###) por tema y un párrafo en cada uno",
-        ),
+/// Palabras que tiene la transcripción más las notas.
+pub fn source_words(lines: &[String], notes: &str) -> usize {
+    lines
+        .iter()
+        .map(|l| l.split_whitespace().count().saturating_sub(2))
+        .sum::<usize>()
+        + notes.split_whitespace().count()
+}
+
+/// Extensión máxima del resumen: la elegida, pero nunca más que lo que da
+/// de sí la reunión, para que el modelo no rellene con cosas inventadas.
+pub fn summary_budget(length: &str, words: usize) -> usize {
+    let max = match length {
+        "breve" => 150,
+        "detallado" => 1_000,
+        _ => 450,
+    };
+    max.min(words * 3 / 5).max(15)
+}
+
+pub fn summary_instruction(length: &str, words: usize) -> String {
+    let budget = summary_budget(length, words);
+    let shape = if budget < 120 {
+        "uno o dos párrafos, sin encabezados".to_string()
+    } else if length == "detallado" && budget >= 400 {
+        "organizado por temas, con un encabezado de nivel 3 (###) por tema y uno o varios párrafos en cada uno. \
+         Incluye matices, argumentos y quién propuso o defendió cada cosa"
+            .to_string()
+    } else {
+        "organizado por temas, con un encabezado de nivel 3 (###) por tema y un párrafo en cada uno"
+            .to_string()
     };
     format!(
-        "Escribe un resumen en prosa de la reunión, {size}, {shape}. \
-         Empieza con un tema «Contexto» que diga de qué iba la reunión y termina con lo que quedó pendiente, si lo hay. \
+        "Escribe un resumen en prosa de la reunión, de como máximo {budget} palabras, {shape}. \
+         La extensión es un límite, no un objetivo: si en la reunión se habló poco, el resumen tiene que ser corto. \
+         Cuenta solo lo que se dijo de verdad. No supongas de qué iba la reunión, ni completes con temas, \
+         avances, obstáculos o próximos pasos que no aparezcan en la transcripción, ni escribas frases genéricas de relleno. \
+         Si apenas hay contenido, dilo tal cual en una o dos frases. \
          No uses viñetas ni listas. Escribe en tercera persona. Responde solo con el resumen en Markdown."
     )
 }
@@ -272,6 +295,31 @@ fn context(
 
 // ------------------------------------------------------------------ generación
 
+/// Por debajo de estas palabras (transcripción + notas) no se llama a la IA.
+pub const MIN_WORDS: usize = 40;
+
+/// Texto para grabaciones con muy poca conversación: lo dicho, tal cual.
+pub fn too_short(segments: &[Segment], sp: &Speakers, notes: &str) -> String {
+    let mut s = String::from(
+        "La grabación es demasiado corta para generar un acta o un resumen. Esto es lo que se dijo:\n",
+    );
+    for seg in segments {
+        let who = if seg.speaker == "yo" {
+            &sp.yo
+        } else {
+            &sp.otros
+        };
+        s.push_str(&format!("\n- **{who}:** {}", seg.text.trim()));
+    }
+    if segments.is_empty() {
+        s.push_str("\n- (nada)");
+    }
+    if !notes.trim().is_empty() {
+        s.push_str(&format!("\n\nTus notas:\n\n{}", notes.trim()));
+    }
+    s
+}
+
 pub struct Request {
     pub acta: bool,
     pub resumen: bool,
@@ -302,6 +350,19 @@ pub fn generate(
     let system = system_prompt(&meta.speakers);
     let lines = transcript_lines(&segments, &meta.speakers);
 
+    // Con cuatro frases no hay reunión que resumir: el modelo tiende a
+    // inventarse una entera. Se deja constancia literal de lo que se dijo.
+    if source_words(&lines, &notes) < MIN_WORDS {
+        let text = too_short(&segments, &meta.speakers, &notes);
+        if req.acta {
+            storage::save_doc(&meta.id, "acta", &text)?;
+        }
+        if req.resumen {
+            storage::save_doc(&meta.id, "resumen", &text)?;
+        }
+        return Ok(());
+    }
+
     progress("Preparando el modelo de IA", 0.0);
     let ctx = context(llm, model, &dir, &lines, &system, progress)?;
 
@@ -319,15 +380,16 @@ pub fn generate(
     }
     if req.resumen {
         progress("Generando el resumen", if req.acta { 0.5 } else { 0.0 });
-        let max = if meta.summary_length == "detallado" {
-            2_000
-        } else {
-            1_000
-        };
+        let words = source_words(&lines, &notes);
+        let max = summary_budget(&meta.summary_length, words) * 2 + 200;
         let raw = llm.chat(
             model,
             &system,
-            &user_message(&ctx, &notes, &summary_instruction(&meta.summary_length)),
+            &user_message(
+                &ctx,
+                &notes,
+                &summary_instruction(&meta.summary_length, words),
+            ),
             max,
         )?;
         storage::save_doc(&meta.id, "resumen", &clean(&raw))?;
@@ -349,6 +411,32 @@ mod tests {
         assert!(chunks.len() > 5);
         assert!(chunks.iter().all(|c| c.len() <= 300));
         assert_eq!(chunks.concat().lines().count(), 100);
+    }
+
+    #[test]
+    fn tiny_recordings_skip_the_model() {
+        let sp = Speakers::default();
+        let segs = vec![Segment {
+            start: 5.0,
+            end: 7.0,
+            speaker: "yo".into(),
+            text: " Gracias a todos. ".into(),
+        }];
+        let t = too_short(&segs, &sp, "");
+        assert!(t.contains("demasiado corta") && t.contains("Gracias a todos."));
+        assert!(!t.contains("Tus notas"));
+    }
+
+    #[test]
+    fn short_meetings_get_short_summaries() {
+        assert_eq!(summary_budget("detallado", 30), 18);
+        assert_eq!(summary_budget("completo", 5_000), 450);
+        assert_eq!(summary_budget("breve", 0), 15);
+        let short = summary_instruction("detallado", 30);
+        assert!(short.contains("como máximo 18 palabras") && short.contains("sin encabezados"));
+        assert!(summary_instruction("detallado", 5_000).contains("###"));
+        let lines = vec!["[00:00:01] Yo: hola qué tal".to_string()];
+        assert_eq!(source_words(&lines, "una nota"), 5);
     }
 
     #[test]

@@ -198,11 +198,16 @@ mod engine {
                 if desc.is_null() {
                     continue;
                 }
-                let name = std::ffi::CStr::from_ptr(desc).to_string_lossy().trim().to_string();
+                let name = std::ffi::CStr::from_ptr(desc)
+                    .to_string_lossy()
+                    .trim()
+                    .to_string();
                 if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU {
                     return Some(name);
                 }
-                if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU && integrated.is_none() {
+                if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU
+                    && integrated.is_none()
+                {
                     integrated = Some(name);
                 }
             }

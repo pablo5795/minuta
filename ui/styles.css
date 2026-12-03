@@ -338,6 +338,11 @@ select.input { padding: 0 8px; }
 .check input { width: 16px; height: 16px; accent-color: var(--accent); }
 .apps { display: flex; flex-wrap: wrap; gap: 8px 18px; padding-left: 26px; font-size: 13px; }
 .apps.off { opacity: .45; pointer-events: none; }
+.detect-out { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.detect-out[hidden] { display: none; }
+.detect-item { padding-left: 12px; overflow-wrap: anywhere; }
+.detect-ok { color: var(--ok); }
+.detect-warn { color: var(--warn-text); }
 .kbd { font-variant-numeric: tabular-nums; min-width: 130px; justify-content: center; }
 .kbd.capturing { border-color: var(--accent); color: var(--accent); }
 .path { flex: 1 1 280px; min-width: 0; height: 38px; display: flex; align-items: center; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); font-size: 13px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
