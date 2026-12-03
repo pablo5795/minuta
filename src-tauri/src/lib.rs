@@ -6,6 +6,7 @@ mod docs;
 mod export;
 mod llm;
 mod models;
+mod perf;
 mod storage;
 mod templates;
 mod transcribe;
@@ -44,17 +45,22 @@ enum Job {
         acta: bool,
         resumen: bool,
     },
+    /// Ir transcribiendo una reunión mientras se graba (hasta que se pare).
+    Live(String),
 }
 
 impl Job {
     fn id(&self) -> &str {
         match self {
-            Job::Transcribe(id) | Job::Docs { id, .. } => id,
+            Job::Transcribe(id) | Job::Docs { id, .. } | Job::Live(id) => id,
         }
     }
 }
 
 type ProcMap = Arc<Mutex<HashMap<String, Progress>>>;
+
+/// Reunión que se está grabando y transcribiendo a la vez, si la hay.
+type LiveId = Arc<Mutex<Option<String>>>;
 
 struct AppState {
     recorder: Mutex<Option<(String, audio::Recorder)>>,
@@ -62,6 +68,7 @@ struct AppState {
     queue: Mutex<Sender<Job>>,
     download: Arc<models::Download>,
     llm_child: llm::ChildHandle,
+    live: LiveId,
 }
 
 impl AppState {
@@ -143,7 +150,76 @@ fn run_docs(
 }
 
 /// Hilo que procesa los trabajos de uno en uno.
-fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
+/// Carga Whisper si no está ya cargado con el modelo elegido.
+fn ensure_whisper(
+    whisper: &mut Option<transcribe::Engine>,
+) -> anyhow::Result<&mut transcribe::Engine> {
+    let model = models::active_whisper()
+        .ok_or_else(|| anyhow::anyhow!("Falta descargar el modelo de transcripción"))?;
+    let path = models::model_path(model);
+    if whisper.as_ref().map(|e| e.model != path).unwrap_or(true) {
+        *whisper = None;
+        *whisper = Some(transcribe::Engine::load(&path)?);
+    }
+    Ok(whisper.as_mut().unwrap())
+}
+
+/// Transcribe por tramos mientras dure la grabación de `id`.
+fn live_loop(whisper: &mut Option<transcribe::Engine>, live: &LiveId, id: &str) {
+    let recording = || live.lock().unwrap().as_deref() == Some(id);
+    let Ok(dir) = storage::meeting_dir(id) else {
+        return;
+    };
+    let engine = match ensure_whisper(whisper) {
+        Ok(e) => e,
+        Err(e) => {
+            applog::write(&format!("Sin transcripción durante la reunión: {e}"));
+            return;
+        }
+    };
+    // Durante la llamada se deja libre la mitad del procesador.
+    let full_threads = engine.threads;
+    engine.threads = perf::whisper_threads(true);
+    applog::write(&format!(
+        "Transcribiendo durante la reunión ({}, {} hilos)",
+        engine.device(),
+        engine.threads
+    ));
+    let mut total = 0.0;
+    let mut spent = Duration::ZERO;
+    while recording() {
+        // Cada 10 s se mira si hay frases terminadas que transcribir.
+        for _ in 0..20 {
+            if !recording() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if !recording() {
+            break;
+        }
+        let t = std::time::Instant::now();
+        match transcribe::live_step(engine, &dir) {
+            Ok(s) => {
+                total += s;
+                spent += t.elapsed();
+            }
+            Err(e) => {
+                applog::write(&format!("Se deja de transcribir durante la reunión: {e}"));
+                break;
+            }
+        }
+    }
+    engine.threads = full_threads;
+    if total > 0.0 {
+        applog::write(&format!(
+            "Durante la reunión: {total:.0} s de voz transcritos en {:.1} s",
+            spent.as_secs_f64()
+        ));
+    }
+}
+
+fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>, live: LiveId) -> Sender<Job> {
     let (tx, rx) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         // Whisper se queda cargado entre reuniones; cargarlo cuesta unos segundos.
@@ -166,6 +242,13 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
             };
             last_job = std::time::Instant::now();
             let id = job.id().to_string();
+            // Mientras procesa, Minuta cede el paso al resto de programas.
+            let _priority = perf::LowPriority::begin();
+            if let Job::Live(_) = job {
+                live_loop(&mut whisper, &live, &id);
+                last_job = std::time::Instant::now();
+                continue;
+            }
             let set = |kind: &str, stage: &str, progress: f32| {
                 processing.lock().unwrap().insert(
                     id.clone(),
@@ -185,18 +268,20 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
                         if !dir.join(storage::MIX).exists() {
                             audio::write_mix(&dir)?;
                         }
-                        let model = models::active_whisper().ok_or_else(|| {
-                            anyhow::anyhow!("Falta descargar el modelo de transcripción")
-                        })?;
-                        let model_path = models::model_path(model);
-                        if whisper
-                            .as_ref()
-                            .map(|e| e.model != model_path)
-                            .unwrap_or(true)
-                        {
+                        if whisper.is_none() {
                             set("transcribe", "Cargando el modelo de transcripción", 0.0);
-                            whisper = None;
-                            whisper = Some(transcribe::Engine::load(&model_path)?);
+                        }
+                        let engine = ensure_whisper(&mut whisper)?;
+                        // Con GPU dedicada y memoria de sobra, el modelo de IA
+                        // va cargando mientras se transcribe.
+                        let hw = perf::hardware();
+                        if hw.tier == perf::Tier::High && hw.gpu_dedicated && llm_ready() {
+                            if let Some(m) = models::active_llm() {
+                                let (llm2, path) = (llm.clone(), models::model_path(m));
+                                std::thread::spawn(move || {
+                                    let _ = llm2.lock().unwrap().warm(&path);
+                                });
+                            }
                         }
                         set("transcribe", "Transcribiendo", 0.0);
                         let (proc2, id2) = (processing.clone(), id.clone());
@@ -210,11 +295,7 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
                                 },
                             );
                         });
-                        let segments = transcribe::transcribe_meeting(
-                            whisper.as_mut().unwrap(),
-                            &dir,
-                            on_progress,
-                        )?;
+                        let segments = transcribe::transcribe_meeting(engine, &dir, on_progress)?;
                         storage::save_transcript(&id, &segments)?;
                         storage::update_meta(&id, |m| {
                             m.status = Status::Ready;
@@ -232,6 +313,10 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
                             });
                         }
                         Ok(()) if llm_ready() => {
+                            // En equipos con poca memoria no caben los dos modelos a la vez.
+                            if perf::free_whisper_before_llm() {
+                                whisper = None;
+                            }
                             if let Err(e) = run_docs(&llm, &id, true, true, &set) {
                                 let _ = storage::update_meta(&id, |m| {
                                     m.docs_error = Some(e.to_string())
@@ -241,7 +326,11 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
                         Ok(()) => {}
                     }
                 }
+                Job::Live(_) => unreachable!(),
                 Job::Docs { acta, resumen, .. } => {
+                    if perf::free_whisper_before_llm() {
+                        whisper = None;
+                    }
                     set("docs", "Preparando el modelo de IA", 0.0);
                     if let Err(e) = run_docs(&llm, &id, acta, resumen, &set) {
                         let _ = storage::update_meta(&id, |m| m.docs_error = Some(e.to_string()));
@@ -260,12 +349,19 @@ fn worker(processing: ProcMap, llm: Arc<Mutex<llm::Llm>>) -> Sender<Job> {
 struct AppInfo {
     whisper_ready: bool,
     active_whisper: Option<&'static str>,
+    active_llm: Option<&'static str>,
     recommended_whisper: &'static str,
+    recommended_llm: &'static str,
     llm_ready: bool,
     llm_installed: bool,
     llm_runtime: bool,
     ram_gb: f64,
     gpu: Option<String>,
+    hardware: perf::Hardware,
+    /// Se transcribe durante las reuniones con los ajustes actuales.
+    live: bool,
+    /// Lo que haría la opción «Automático» en este equipo.
+    live_auto: bool,
     models: Vec<ModelView>,
     meetings_dir: String,
 }
@@ -277,24 +373,26 @@ struct ModelView {
     installed: bool,
 }
 
-/// La GPU se consulta una vez (inicializar Vulkan cuesta un momento).
-fn gpu_name() -> Option<String> {
-    static GPU: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    GPU.get_or_init(transcribe::gpu_name).clone()
-}
-
 #[tauri::command]
-fn app_info() -> AppInfo {
+async fn app_info() -> AppInfo {
     let whisper = models::active_whisper();
+    let cfg = models::load_config();
+    let (rec_whisper, rec_llm) = perf::recommended(&cfg);
+    let hw = perf::hardware().clone();
     AppInfo {
         whisper_ready: whisper.is_some(),
         active_whisper: whisper.map(|m| m.id),
-        recommended_whisper: models::recommended_whisper(),
+        active_llm: models::active_llm().map(|m| m.id),
+        recommended_whisper: rec_whisper,
+        recommended_llm: rec_llm,
         llm_ready: llm_ready(),
         llm_installed: models::active_llm().is_some(),
         llm_runtime: llm::runtime_available(),
-        ram_gb: models::ram_gb(),
-        gpu: gpu_name(),
+        ram_gb: hw.ram_gb,
+        gpu: hw.gpu.clone(),
+        live: perf::live_transcription(&cfg),
+        live_auto: perf::live_auto(),
+        hardware: hw,
         models: models::MODELS
             .iter()
             .map(|m| ModelView {
@@ -554,6 +652,12 @@ fn save_settings(app: tauri::AppHandle, settings: models::Config) -> CmdResult<m
     if !["system", "light", "dark"].contains(&new.theme.as_str()) {
         new.theme = "system".into();
     }
+    if !["auto", "quality", "fast"].contains(&new.performance.as_str()) {
+        new.performance = "auto".into();
+    }
+    if !["auto", "on", "off"].contains(&new.live_transcription.as_str()) {
+        new.live_transcription = "auto".into();
+    }
     if new.shortcut != old.shortcut {
         if let Err(e) = background::apply_shortcut(&app, new.shortcut.as_deref()) {
             let _ = background::apply_shortcut(&app, old.shortcut.as_deref());
@@ -694,9 +798,14 @@ fn start_recording(state: State<'_, AppState>, title: Option<String>) -> CmdResu
     let meta = storage::create_meeting(title.as_deref().unwrap_or("")).map_err(err)?;
     let dir = storage::meeting_dir(&meta.id).map_err(err)?;
     let cfg = models::load_config();
+    let live = perf::live_transcription(&cfg) && models::active_whisper().is_some();
     match audio::Recorder::start(&dir, cfg.mic_device, cfg.output_device) {
         Ok(rec) => {
             *slot = Some((meta.id.clone(), rec));
+            if live {
+                *state.live.lock().unwrap() = Some(meta.id.clone());
+                let _ = state.queue.lock().unwrap().send(Job::Live(meta.id.clone()));
+            }
             Ok(meta.id)
         }
         Err(e) => {
@@ -742,6 +851,7 @@ fn stop_recording(
         .take()
         .ok_or("No hay ninguna grabación en curso")?;
     let duration = rec.stop();
+    *state.live.lock().unwrap() = None;
     let title = title.trim().to_string();
     storage::update_meta(&id, |m| {
         if !title.is_empty() {
@@ -773,6 +883,7 @@ fn stop_recording(
 fn discard_recording(state: State<'_, AppState>) -> CmdResult<()> {
     if let Some((id, rec)) = state.recorder.lock().unwrap().take() {
         let _ = rec.stop();
+        *state.live.lock().unwrap() = None;
         storage::delete_meeting(&id).map_err(err)?;
     }
     Ok(())
@@ -786,7 +897,12 @@ pub fn run() {
     let processing: ProcMap = Arc::new(Mutex::new(HashMap::new()));
     let engine = llm::Llm::default();
     let llm_child = engine.child_handle();
-    let queue = worker(processing.clone(), Arc::new(Mutex::new(engine)));
+    let live: LiveId = Arc::new(Mutex::new(None));
+    let queue = worker(
+        processing.clone(),
+        Arc::new(Mutex::new(engine)),
+        live.clone(),
+    );
 
     tauri::Builder::default()
         // Si ya está abierta (por ejemplo, arrancó con Windows), se muestra esa.
@@ -801,6 +917,7 @@ pub fn run() {
             queue: Mutex::new(queue),
             download: Arc::new(models::Download::default()),
             llm_child,
+            live,
         })
         .manage(background::NoticeState::default())
         .setup(|app| {

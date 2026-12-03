@@ -1,12 +1,12 @@
-MINUTA 0.3 - Grabación, transcripción, actas y resúmenes de reuniones en local
+MINUTA 0.4 - Grabación, transcripción, actas y resúmenes de reuniones en local
 =============================================================
 
 Cómo empezar
 1. Descomprime la carpeta donde quieras (por ejemplo, en Documentos).
 2. Abre Minuta.exe. No hace falta instalar nada.
-3. La primera vez descarga los modelos: el de transcripción (unos 550 MB o
-   180 MB, según el que elijas) y el de IA para actas y resúmenes (2,5 GB).
-   Después funciona sin internet.
+3. La primera vez descarga los modelos que mejor van con tu equipo: el de
+   transcripción (de 60 a 550 MB) y el de IA para actas y resúmenes (de 1,2
+   a 2,5 GB). Después funciona sin internet.
 
 No separes Minuta.exe de la carpeta "llama": ahí está el motor de IA.
 
@@ -46,9 +46,17 @@ Minuta usa la tarjeta gráfica (NVIDIA, AMD o Intel) si la hay, con Vulkan, y
 si no, el procesador. La GPU que usa aparece abajo a la izquierda. Con GPU,
 una reunión de una hora se transcribe en un par de minutos. Mantén los drivers
 de la tarjeta gráfica actualizados.
+- Rendimiento (Ajustes > Modelos de IA): "Automático" elige los modelos según
+  tu equipo; "Máxima calidad" usa siempre los más precisos; "Más rápido", los
+  más ligeros.
+- Transcribir durante la reunión (Ajustes > Grabación): Minuta va
+  transcribiendo mientras hablas, usando solo la mitad del procesador, y el
+  acta sale casi al colgar. En "Automático" lo hace si el equipo va sobrado.
+- Mientras procesa, Minuta baja su prioridad para que el resto de programas
+  sigan fluidos.
 En %LOCALAPPDATA%\Minuta\minuta.log se anota cuánto tarda cada paso.
 
 Requisitos
 Windows 10 o 11 de 64 bits. Procesador con AVX2 (casi todos desde 2013).
-8 GB de RAM como mínimo; con 16 GB va holgado.
+4 GB de RAM como mínimo (con modelos ligeros); con 16 GB va holgado.
 Si al abrirla falta "vulkan-1.dll", instala los drivers de la tarjeta gráfica.

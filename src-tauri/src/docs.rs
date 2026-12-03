@@ -1,6 +1,6 @@
 //! Generación del acta y del resumen a partir de la transcripción.
 
-use crate::llm::{Llm, CONTEXT_TOKENS};
+use crate::llm::{context_tokens, Llm};
 use crate::storage::{self, Meta, Segment, Speakers};
 use crate::templates::{SectionKind, Template};
 use anyhow::Result;
@@ -9,10 +9,12 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
-/// Caracteres de transcripción que caben de una vez. El español sale a unos
-/// 3,5 caracteres por token; se deja sitio para las instrucciones y la respuesta.
-pub const MAX_INPUT_CHARS: usize = (CONTEXT_TOKENS - 2_600) * 3;
-const CHUNK_CHARS: usize = MAX_INPUT_CHARS * 4 / 5;
+/// Caracteres de transcripción que caben de una vez con un contexto de
+/// `context` tokens. El español sale a unos 3,5 caracteres por token; se deja
+/// sitio para las instrucciones y la respuesta.
+pub fn max_input_chars(context: usize) -> usize {
+    (context - 2_600) * 3
+}
 
 fn system_prompt(sp: &Speakers) -> String {
     format!(
@@ -236,8 +238,10 @@ fn context(
     system: &str,
     progress: &dyn Fn(&str, f32),
 ) -> Result<String> {
+    let max_chars = max_input_chars(context_tokens(model));
+    let chunk_chars = max_chars * 4 / 5;
     let full = lines.join("\n");
-    if full.len() <= MAX_INPUT_CHARS {
+    if full.len() <= max_chars {
         return Ok(format!("TRANSCRIPCIÓN DE LA REUNIÓN:\n{full}"));
     }
     let hash = hash_of(lines);
@@ -252,7 +256,7 @@ fn context(
         }
     }
 
-    let mut parts: Vec<String> = chunk_lines(lines, CHUNK_CHARS);
+    let mut parts: Vec<String> = chunk_lines(lines, chunk_chars);
     let mut round = 0;
     let text = loop {
         round += 1;
@@ -276,11 +280,11 @@ fn context(
             ));
         }
         let joined = notes.join("\n\n");
-        if joined.len() <= MAX_INPUT_CHARS || round >= 3 {
+        if joined.len() <= max_chars || round >= 3 {
             break joined;
         }
         let note_lines: Vec<String> = joined.lines().map(String::from).collect();
-        parts = chunk_lines(&note_lines, CHUNK_CHARS);
+        parts = chunk_lines(&note_lines, chunk_chars);
     };
     let text = format!("NOTAS DETALLADAS DE LA REUNIÓN (sacadas por partes de la transcripción, en orden):\n{text}");
     let _ = std::fs::write(

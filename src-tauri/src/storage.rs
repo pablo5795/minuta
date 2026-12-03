@@ -30,6 +30,8 @@ pub const NOTES: &str = "notas.md";
 pub const ACTA: &str = "acta.md";
 pub const SUMMARY: &str = "resumen.md";
 pub const DIGEST: &str = "extracto.json";
+/// Lo transcrito durante la grabación (se borra al terminar).
+pub const PARTIAL: &str = "parcial.json";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

@@ -4,7 +4,7 @@ App de escritorio para Windows que graba reuniones (Teams, Zoom, Meet, lo que
 sea), las transcribe en local con whisper.cpp y genera el acta y el resumen
 con un modelo de lenguaje local (llama.cpp + Qwen3 4B). Nada sale del equipo.
 
-## Estado: fase 3
+## Estado: fase 3 + optimización (0.4)
 
 - [x] Grabación de micrófono ("Yo") y audio del sistema ("Otros") en pistas separadas (WASAPI loopback)
 - [x] Pausar, reanudar, descartar; notas rápidas durante la grabación
@@ -25,6 +25,12 @@ con un modelo de lenguaje local (llama.cpp + Qwen3 4B). Nada sale del equipo.
 - [x] Exportar a Markdown, Word y PDF (acta, resumen, transcripción y notas, a elegir)
 - [x] Ajustes: micrófono y salida, apps vigiladas, atajo, modelos, carpeta, borrado de audio, tema
 - [x] Segundo plano: icono en la bandeja, atajo global (Ctrl+Alt+R), inicio con Windows
+- [x] Detección por sesiones de audio de Windows (micrófono o, sin micrófono, sonido de la llamada) y botón «Comprobar ahora»
+- [x] Perfil del equipo (núcleos, RAM, GPU y VRAM, AVX2) y ajuste de Rendimiento: Automático, Máxima calidad, Más rápido
+- [x] Modelos ligeros para equipos justos: Whisper base y Qwen3 1.7B (contexto de 8 192 tokens)
+- [x] Transcripción durante la reunión por tramos (mitad de núcleos); al parar solo queda el final
+- [x] Prioridad baja al procesar; llama-server con prioridad baja; Whisper se libera antes de la IA si falta memoria; IA precargada con GPU dedicada
+- [x] Aviso claro en procesadores sin AVX2 (graba, pero no transcribe) en vez de cerrarse
 
 ## Estructura
 
@@ -34,11 +40,12 @@ src-tauri/src/
   audio.rs          captura, remuestreo a 16 kHz y WAV
   vad.rs            detección de voz por energía
   transcribe.rs     whisper.cpp + limpieza del texto
-  models.rs         modelos de Whisper y descarga
+  models.rs         modelos de Whisper y de IA, ajustes y descarga
+  perf.rs           perfil del equipo, modelos recomendados, hilos y prioridad
   templates.rs      plantillas del acta
   llm.rs            arranque y parada de llama-server
   docs.rs           prompts y generación del acta y del resumen
-  detect.rs         detección de reuniones (registro de uso del micrófono + ventanas)
+  detect.rs         detección de reuniones (sesiones de audio, registro y ventanas)
   background.rs     bandeja, atajo global, avisos, inicio con Windows
   export.rs         Markdown, Word y PDF (el PDF sin librerías, con Helvetica)
   storage.rs        reuniones en Documentos\Minuta\Reuniones

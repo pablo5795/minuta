@@ -15,9 +15,17 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Contexto del modelo en tokens. Con Qwen3 4B son ~1,5 GB de memoria
-/// además del propio modelo.
-pub const CONTEXT_TOKENS: usize = 10_240;
+/// Contexto en tokens si el modelo no está en la lista (pruebas).
+pub const DEFAULT_CONTEXT: usize = 10_240;
+
+/// Contexto con el que se arranca un modelo. Con Qwen3 4B, 10 240 tokens son
+/// ~1,5 GB de memoria además del propio modelo; el pequeño usa menos.
+pub fn context_tokens(model: &Path) -> usize {
+    crate::models::by_path(model)
+        .map(|m| m.context)
+        .filter(|c| *c > 0)
+        .unwrap_or(DEFAULT_CONTEXT)
+}
 
 pub fn server_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MINUTA_LLAMA_SERVER") {
@@ -85,10 +93,7 @@ impl Llm {
             anyhow!("No se encuentra llama-server junto a Minuta.exe (carpeta «llama»)")
         })?;
         let port = free_port()?;
-        let threads = sysinfo::System::physical_core_count()
-            .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
-            .unwrap_or(4)
-            .clamp(1, 16);
+        let threads = crate::perf::physical_cores().clamp(1, 16);
         std::fs::create_dir_all(crate::storage::app_data_dir())?;
         let log = std::fs::File::create(log_path())?;
 
@@ -96,7 +101,7 @@ impl Llm {
         cmd.arg("-m")
             .arg(model)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["-c", &CONTEXT_TOKENS.to_string()])
+            .args(["-c", &context_tokens(model).to_string()])
             .args(["-t", &threads.to_string()])
             .args(["-np", "1", "--no-webui"])
             // Todas las capas en la GPU si la hay (la versión Vulkan de llama.cpp
@@ -112,7 +117,9 @@ impl Llm {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            // Prioridad baja: el equipo sigue fluido mientras escribe el acta.
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         }
         let child = cmd
             .spawn()
@@ -152,6 +159,14 @@ impl Llm {
         }
     }
 
+    /// Arranca el motor con `model` por adelantado (mientras se transcribe),
+    /// para no esperar luego a que cargue.
+    pub fn warm(&mut self, model: &Path) -> Result<()> {
+        self.ensure(model)?;
+        self.last_used = Some(Instant::now());
+        Ok(())
+    }
+
     /// Una petición de chat completa (sin streaming).
     pub fn chat(
         &mut self,
@@ -162,6 +177,15 @@ impl Llm {
     ) -> Result<String> {
         let url = self.ensure(model)?;
         self.last_used = Some(Instant::now());
+        // Qwen3 1.7B piensa antes de responder salvo que se le diga.
+        let no_think = crate::models::by_path(model)
+            .map(|m| m.no_think)
+            .unwrap_or(false);
+        let user = if no_think {
+            format!("{user} /no_think")
+        } else {
+            user.to_string()
+        };
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(60 * 30))
             .build()?;
@@ -175,6 +199,7 @@ impl Llm {
             "max_tokens": max_tokens,
             "cache_prompt": true,
             "stream": false,
+            "chat_template_kwargs": { "enable_thinking": false },
         });
         let resp = client
             .post(format!("{url}/v1/chat/completions"))

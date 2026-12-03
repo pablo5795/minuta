@@ -88,8 +88,140 @@ pub type ProgressFn = std::sync::Arc<dyn Fn(f32) + Send + Sync>;
 
 /// Silencio entre tramos al juntarlos en el audio compacto (0,4 s).
 const JOIN_GAP: usize = 16_000 * 4 / 10;
+const RATE: usize = 16_000;
+
+/// Pistas de una reunión: fichero y hablante.
+const TRACKS: [(&str, &str); 2] = [(storage::MIC, "yo"), (storage::SYSTEM, "otros")];
+
+/// Lo que ya se ha transcrito de una reunión (durante la grabación, o antes
+/// de que se cerrara la app a medias). Se guarda en `parcial.json`.
+#[derive(serde::Serialize, serde::Deserialize, Default, Debug)]
+pub struct Partial {
+    /// Fichero del modelo con el que se transcribió: si se cambia de modelo,
+    /// se empieza de cero para que toda la reunión salga igual.
+    pub model: String,
+    /// Muestras ya transcritas de cada pista (micrófono, sistema).
+    pub done: [usize; 2],
+    /// Frases tal cual salen de Whisper (sin quitar ecos ni unir).
+    pub segments: Vec<Segment>,
+    /// Segundos de voz ya transcritos (para el registro).
+    pub speech_s: f64,
+}
+
+impl Partial {
+    pub fn load(dir: &Path, model: &Path) -> Self {
+        let name = model_name(model);
+        std::fs::read(dir.join(storage::PARTIAL))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Partial>(&b).ok())
+            .filter(|p| p.model == name)
+            .unwrap_or(Partial {
+                model: name,
+                ..Default::default()
+            })
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        std::fs::write(dir.join(storage::PARTIAL), serde_json::to_vec(self)?)?;
+        Ok(())
+    }
+}
+
+fn model_name(model: &Path) -> String {
+    model
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// Hasta dónde se puede transcribir ya un trozo de audio que sigue
+/// grabándose: el final de una frase que ya ha terminado, para no cortar a
+/// nadie a media palabra. `None` si aún no merece la pena (poca voz).
+pub fn live_cut(samples: &[f32]) -> Option<usize> {
+    let regions = crate::vad::speech_regions(samples);
+    let len = samples.len();
+    // Frases ya cerradas: acaban al menos 1 s antes de lo grabado.
+    let closed: Vec<&(usize, usize)> = regions.iter().filter(|r| r.1 + RATE <= len).collect();
+    let speech: usize = closed.iter().map(|r| r.1 - r.0).sum();
+    let cut = closed.last().map(|r| (r.1 + RATE / 4).min(len));
+    // Se espera a tener unos 25 s de voz: Whisper trabaja en ventanas de 30 s
+    // y con trozos más cortos gasta lo mismo para menos texto.
+    if speech >= 25 * RATE {
+        return cut;
+    }
+    // Si alguien habla sin pausas mucho rato, se corta igualmente.
+    if len >= 120 * RATE {
+        return cut.or(Some(len - RATE));
+    }
+    None
+}
+
+/// Transcribe `samples` (que empiezan en la muestra `offset` de la pista).
+fn transcribe_samples(
+    engine: &mut Engine,
+    samples: &[f32],
+    offset: usize,
+    speaker: &str,
+    on_pct: Box<dyn FnMut(i32)>,
+) -> Result<(Vec<Segment>, f64)> {
+    let regions = crate::vad::speech_regions(samples);
+    let (compact, pieces) = crate::vad::compact(samples, &regions, JOIN_GAP);
+    if compact.is_empty() {
+        return Ok((Vec::new(), 0.0));
+    }
+    let mut out = Vec::new();
+    for (start, end, text) in engine.run(&compact, on_pct)? {
+        if is_hallucination(&text) {
+            continue;
+        }
+        let to_orig = |secs: f64| {
+            let pos = ((secs * RATE as f64) as usize).min(compact.len().saturating_sub(1));
+            (offset + crate::vad::to_original(&pieces, pos)) as f64 / RATE as f64
+        };
+        let (a, b) = (to_orig(start), to_orig(end.max(start)));
+        out.push(Segment {
+            start: a,
+            end: b.max(a),
+            speaker: speaker.to_string(),
+            text: text.trim().to_string(),
+        });
+    }
+    Ok((out, compact.len() as f64 / RATE as f64))
+}
+
+/// Un paso de la transcripción durante la grabación: transcribe lo que ya
+/// se puede de cada pista y lo guarda en `parcial.json`. Devuelve los
+/// segundos de voz transcritos en este paso.
+pub fn live_step(engine: &mut Engine, dir: &Path) -> Result<f64> {
+    let mut partial = Partial::load(dir, &engine.model);
+    let mut transcribed = 0.0;
+    for (i, (file, speaker)) in TRACKS.iter().enumerate() {
+        let path = dir.join(file);
+        if !path.exists() {
+            continue;
+        }
+        let samples = crate::audio::read_growing_wav(&path, partial.done[i])?;
+        let Some(cut) = live_cut(&samples) else {
+            continue;
+        };
+        let (segs, speech) = transcribe_samples(
+            engine,
+            &samples[..cut],
+            partial.done[i],
+            speaker,
+            Box::new(|_| {}),
+        )?;
+        partial.segments.extend(segs);
+        partial.done[i] += cut;
+        partial.speech_s += speech;
+        transcribed += speech;
+        partial.save(dir)?;
+    }
+    Ok(transcribed)
+}
 
 /// Transcribe las dos pistas de una reunión. `progress` recibe 0.0–1.0.
+/// Si ya se transcribió una parte durante la grabación, solo hace el resto.
 /// El motor se pasa desde fuera para reutilizar el modelo ya cargado.
 pub fn transcribe_meeting(
     engine: &mut Engine,
@@ -97,60 +229,54 @@ pub fn transcribe_meeting(
     progress: ProgressFn,
 ) -> Result<Vec<Segment>> {
     let started = std::time::Instant::now();
+    let mut partial = Partial::load(dir, &engine.model);
     let mut tracks = Vec::new();
-    for (file, speaker) in [(storage::MIC, "yo"), (storage::SYSTEM, "otros")] {
+    for (i, (file, speaker)) in TRACKS.iter().enumerate() {
         let path = dir.join(file);
         if path.exists() {
-            let samples = crate::audio::read_wav_16k(&path)?;
-            let regions = crate::vad::speech_regions(&samples);
-            let (compact, pieces) = crate::vad::compact(&samples, &regions, JOIN_GAP);
-            tracks.push((speaker, compact, pieces));
+            let samples = crate::audio::read_growing_wav(&path, partial.done[i])?;
+            tracks.push((i, *speaker, samples));
         }
     }
-    if tracks.is_empty() {
+    if tracks.is_empty() && partial.segments.is_empty() {
         return Err(anyhow!("No hay audio grabado"));
     }
-    let total: usize = tracks.iter().map(|t| t.1.len()).sum();
+    let total: usize = tracks.iter().map(|t| t.2.len()).sum::<usize>().max(1);
     progress(0.0);
 
-    let mut segments = Vec::new();
     let mut done = 0usize;
-    for (speaker, compact, pieces) in &tracks {
-        if compact.is_empty() {
-            continue;
-        }
-        let (base, len) = (done, compact.len());
+    let mut speech = 0.0;
+    for (i, speaker, samples) in &tracks {
+        let (base, len) = (done, samples.len());
         let p = progress.clone();
         let on_pct = Box::new(move |pct: i32| {
             p((base as f32 + len as f32 * pct.clamp(0, 100) as f32 / 100.0) / total as f32)
         });
-        for (start, end, text) in engine.run(compact, on_pct)? {
-            if is_hallucination(&text) {
-                continue;
-            }
-            let to_orig = |secs: f64| {
-                let pos = ((secs * 16_000.0) as usize).min(compact.len().saturating_sub(1));
-                crate::vad::to_original(pieces, pos) as f64 / 16_000.0
-            };
-            let (a, b) = (to_orig(start), to_orig(end.max(start)));
-            segments.push(Segment {
-                start: a,
-                end: b.max(a),
-                speaker: speaker.to_string(),
-                text: text.trim().to_string(),
-            });
-        }
+        let (segs, s) = transcribe_samples(engine, samples, partial.done[*i], speaker, on_pct)?;
+        partial.segments.extend(segs);
+        partial.done[*i] += len;
+        speech += s;
         done += len;
         progress(done as f32 / total as f32);
     }
     progress(1.0);
     crate::applog::write(&format!(
-        "Transcripción: {:.0} s de voz en {:.1} s ({})",
-        total as f64 / 16_000.0,
+        "Transcripción: {:.0} s de voz en {:.1} s ({}, {} hilos){}",
+        speech,
         started.elapsed().as_secs_f64(),
-        engine.device()
+        engine.device(),
+        engine.threads,
+        if partial.speech_s > 0.0 {
+            format!(
+                " · {:.0} s ya transcritos durante la reunión",
+                partial.speech_s
+            )
+        } else {
+            String::new()
+        }
     ));
-    Ok(merge_consecutive(remove_echo(segments)))
+    let _ = std::fs::remove_file(dir.join(storage::PARTIAL));
+    Ok(merge_consecutive(remove_echo(partial.segments)))
 }
 
 #[cfg(feature = "whisper")]
@@ -167,28 +293,22 @@ mod engine {
     pub struct Engine {
         _ctx: WhisperContext,
         state: WhisperState,
-        threads: i32,
+        /// Hilos de CPU (los núcleos físicos; los lógicos no aceleran whisper.cpp).
+        pub threads: i32,
         device: String,
         pub model: PathBuf,
     }
 
-    /// Hilos para la CPU: los núcleos físicos (los lógicos no aceleran whisper.cpp).
-    pub fn cpu_threads() -> i32 {
-        let cores = sysinfo::System::physical_core_count()
-            .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get()))
-            .unwrap_or(4);
-        cores.clamp(1, 16) as i32
-    }
-
-    /// Nombre de la GPU que se usará, si la hay.
+    /// GPU que se usará, si la hay.
     ///
     /// Se pregunta al registro de dispositivos de ggml y no a las funciones de
     /// Vulkan directamente: si el equipo no tiene drivers de Vulkan, el registro
     /// captura el error y simplemente no aparece ninguna GPU (las funciones
     /// directas lanzan una excepción de C++ que cierra la app).
-    pub fn gpu_name() -> Option<String> {
+    pub fn gpu_info() -> Option<super::GpuInfo> {
         #[cfg(feature = "gpu")]
         unsafe {
+            use super::GpuInfo;
             use whisper_rs::whisper_rs_sys as sys;
             let mut integrated = None;
             for i in 0..sys::ggml_backend_dev_count() {
@@ -202,13 +322,25 @@ mod engine {
                     .to_string_lossy()
                     .trim()
                     .to_string();
+                let (mut free, mut total) = (0usize, 0usize);
+                sys::ggml_backend_dev_memory(dev, &mut free, &mut total);
+                let vram_gb = (total > 0).then(|| total as f64 / 1024f64.powi(3));
                 if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU {
-                    return Some(name);
+                    return Some(GpuInfo {
+                        name,
+                        dedicated: true,
+                        vram_gb,
+                    });
                 }
                 if kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU
                     && integrated.is_none()
                 {
-                    integrated = Some(name);
+                    integrated = Some(GpuInfo {
+                        name,
+                        dedicated: false,
+                        // La «memoria» de una integrada es la RAM compartida.
+                        vram_gb: None,
+                    });
                 }
             }
             integrated
@@ -221,9 +353,12 @@ mod engine {
 
     impl Engine {
         pub fn load(model: &Path) -> Result<Self> {
+            if !crate::perf::cpu_supported() {
+                return Err(anyhow!(super::CPU_UNSUPPORTED));
+            }
             whisper_rs::install_logging_hooks();
             let started = std::time::Instant::now();
-            let gpu = gpu_name();
+            let gpu = crate::perf::hardware().gpu.clone();
             let mut params = WhisperContextParameters::default();
             params.use_gpu(gpu.is_some()).flash_attn(gpu.is_some());
             let (ctx, device) = match WhisperContext::new_with_params(model, params) {
@@ -246,7 +381,7 @@ mod engine {
                 Err(e) => return Err(anyhow!("No se pudo cargar el modelo: {e}")),
             };
             let state = ctx.create_state().map_err(|e| anyhow!("{e}"))?;
-            let threads = cpu_threads();
+            let threads = crate::perf::whisper_threads(false);
             crate::applog::write(&format!(
                 "Whisper cargado en {:.1} s · {device} · {threads} hilos · {}",
                 started.elapsed().as_secs_f64(),
@@ -312,10 +447,23 @@ mod engine {
 }
 
 #[cfg(feature = "whisper")]
-pub use engine::gpu_name;
+pub use engine::gpu_info;
 
 #[cfg(not(feature = "whisper"))]
-pub use stub::{gpu_name, Engine};
+pub use stub::{gpu_info, Engine};
+
+/// GPU que puede usar whisper.cpp.
+#[derive(Clone, Debug)]
+pub struct GpuInfo {
+    pub name: String,
+    pub dedicated: bool,
+    pub vram_gb: Option<f64>,
+}
+
+#[cfg_attr(not(feature = "whisper"), allow(dead_code))]
+pub const CPU_UNSUPPORTED: &str = "Este procesador no es compatible con el motor de transcripción \
+    (le faltan las instrucciones AVX2, que tienen los procesadores Intel desde 2013 y AMD desde 2015). \
+    Minuta puede grabar, pero no transcribir en este equipo.";
 
 #[cfg(not(feature = "whisper"))]
 mod stub {
@@ -324,9 +472,10 @@ mod stub {
 
     pub struct Engine {
         pub model: PathBuf,
+        pub threads: i32,
     }
 
-    pub fn gpu_name() -> Option<String> {
+    pub fn gpu_info() -> Option<super::GpuInfo> {
         None
     }
 
@@ -360,6 +509,38 @@ mod tests {
             speaker: speaker.into(),
             text: text.into(),
         }
+    }
+
+    /// Audio de prueba: `speech` segundos de «voz» (ruido fuerte) seguidos de
+    /// `pause` segundos de silencio, repetido `n` veces.
+    fn talk(n: usize, speech: usize, pause: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        let mut x: u32 = 1;
+        for _ in 0..n {
+            for _ in 0..speech * RATE {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                out.push(((x >> 16) as f32 / 65_536.0 - 0.5) * 0.4);
+            }
+            out.extend(std::iter::repeat_n(0.0, pause * RATE));
+        }
+        out
+    }
+
+    #[test]
+    fn live_cut_waits_for_enough_finished_speech() {
+        // Poca voz: se espera.
+        assert_eq!(live_cut(&talk(2, 5, 2)), None);
+        assert_eq!(live_cut(&vec![0.0; 60 * RATE]), None);
+        // Seis frases de 5 s y alguien que sigue hablando: se corta al final
+        // de la última frase terminada, no en medio de la que está en curso.
+        let mut a = talk(6, 5, 2);
+        let ended = a.len() - 2 * RATE;
+        a.extend(talk(1, 3, 0));
+        let cut = live_cut(&a).expect("ya hay voz suficiente");
+        assert!(
+            cut > ended && cut <= ended + RATE,
+            "cut={cut} ended={ended}"
+        );
     }
 
     #[test]
@@ -411,7 +592,7 @@ mod tests {
 mod gpu_tests {
     #[test]
     fn gpu_detection_never_panics() {
-        let name = super::gpu_name();
-        println!("GPU detectada: {name:?}");
+        let gpu = super::gpu_info();
+        println!("GPU detectada: {gpu:?}");
     }
 }

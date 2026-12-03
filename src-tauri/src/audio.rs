@@ -548,6 +548,34 @@ pub fn read_wav_16k(path: &Path) -> Result<Vec<f32>> {
         .collect())
 }
 
+/// Lee las muestras de un WAV de 16 kHz que todavía se está grabando, a
+/// partir de la muestra `from`. La cabecera de un WAV a medio escribir aún no
+/// dice cuánto mide, así que se mira el tamaño del fichero.
+pub fn read_growing_wav(path: &Path, from: usize) -> Result<Vec<f32>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path)?;
+    let mut head = vec![0u8; 4096];
+    let n = f.read(&mut head)?;
+    head.truncate(n);
+    let data = head
+        .windows(4)
+        .position(|w| w == b"data")
+        .ok_or_else(|| anyhow!("{} no tiene datos de audio", path.display()))?
+        + 8;
+    let len = f.metadata()?.len() as usize;
+    let available = len.saturating_sub(data) / 2;
+    if from >= available {
+        return Ok(Vec::new());
+    }
+    f.seek(SeekFrom::Start((data + from * 2) as u64))?;
+    let mut bytes = vec![0u8; (available - from) * 2];
+    f.read_exact(&mut bytes)?;
+    Ok(bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+        .collect())
+}
+
 /// Junta las dos pistas en un solo WAV para el reproductor.
 pub fn write_mix(dir: &Path) -> Result<()> {
     let tracks: Vec<Vec<f32>> = [crate::storage::MIC, crate::storage::SYSTEM]
@@ -577,6 +605,34 @@ pub fn write_mix(dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_a_wav_that_is_still_being_written() {
+        let path = std::env::temp_dir().join(format!("minuta-growing-{}.wav", std::process::id()));
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..1_000i16 {
+            w.write_sample(i).unwrap();
+        }
+        w.flush().unwrap();
+        let all = read_growing_wav(&path, 0).unwrap();
+        assert_eq!(all.len(), 1_000);
+        let tail = read_growing_wav(&path, 990).unwrap();
+        assert_eq!(tail.len(), 10);
+        assert!((tail[0] - 990.0 / 32_768.0).abs() < 1e-6);
+        assert!(read_growing_wav(&path, 5_000).unwrap().is_empty());
+        for _ in 0..500 {
+            w.write_sample(0i16).unwrap();
+        }
+        w.finalize().unwrap();
+        assert_eq!(read_growing_wav(&path, 1_000).unwrap().len(), 500);
+        let _ = std::fs::remove_file(&path);
+    }
+
     use super::*;
 
     #[test]

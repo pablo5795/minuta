@@ -18,6 +18,11 @@ pub struct ModelInfo {
     pub file: &'static str,
     pub url: &'static str,
     pub approx_mb: u64,
+    /// Solo modelos de IA: contexto en tokens con el que se arranca.
+    pub context: usize,
+    /// Solo modelos de IA: modelo que «piensa» antes de responder si no se
+    /// le dice lo contrario (se le pide que no lo haga: aquí no aporta).
+    pub no_think: bool,
 }
 
 pub const MODELS: &[ModelInfo] = &[
@@ -25,28 +30,56 @@ pub const MODELS: &[ModelInfo] = &[
         id: "turbo",
         kind: "whisper",
         name: "Whisper large-v3-turbo",
-        description: "Más preciso. Para equipos con 12 GB de RAM o más.",
+        description: "El más preciso. Ideal con GPU o con un procesador potente.",
         file: "ggml-large-v3-turbo-q5_0.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
         approx_mb: 547,
+        context: 0,
+        no_think: false,
     },
     ModelInfo {
         id: "small",
         kind: "whisper",
         name: "Whisper small",
-        description: "Más ligero y rápido, algo menos preciso.",
+        description: "Equilibrado: rápido y bastante preciso. Para la mayoría de equipos.",
         file: "ggml-small-q5_1.bin",
         url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
         approx_mb: 181,
+        context: 0,
+        no_think: false,
+    },
+    ModelInfo {
+        id: "base",
+        kind: "whisper",
+        name: "Whisper base",
+        description: "El más rápido y ligero, para equipos justos. Comete más errores.",
+        file: "ggml-base-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+        approx_mb: 57,
+        context: 0,
+        no_think: false,
     },
     ModelInfo {
         id: "qwen3-4b",
         kind: "llm",
         name: "Qwen3 4B Instruct",
-        description: "Escribe el acta y el resumen. Necesita unos 4 GB de RAM libres mientras trabaja.",
+        description: "Actas y resúmenes de más calidad. Necesita unos 4 GB de memoria libres mientras trabaja.",
         file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         url: "https://huggingface.co/lmstudio-community/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         approx_mb: 2384,
+        context: 10_240,
+        no_think: false,
+    },
+    ModelInfo {
+        id: "qwen3-1.7b",
+        kind: "llm",
+        name: "Qwen3 1.7B",
+        description: "Más rápido y ligero (unos 2 GB de memoria), para equipos justos. Actas algo más simples.",
+        file: "Qwen3-1.7B-Q4_K_M.gguf",
+        url: "https://huggingface.co/ggml-org/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        approx_mb: 1220,
+        context: 8_192,
+        no_think: true,
     },
 ];
 
@@ -79,12 +112,10 @@ pub fn ram_gb() -> f64 {
     sys.total_memory() as f64 / 1024f64.powi(3)
 }
 
-pub fn recommended_whisper() -> &'static str {
-    if ram_gb() >= 12.0 {
-        "turbo"
-    } else {
-        "small"
-    }
+/// Modelo de IA que corresponde a un fichero (para saber su contexto).
+pub fn by_path(path: &std::path::Path) -> Option<&'static ModelInfo> {
+    let name = path.file_name()?.to_str()?;
+    MODELS.iter().find(|m| m.file == name)
 }
 
 // ------------------------------------------------------------------ ajustes
@@ -116,6 +147,10 @@ pub struct Config {
     pub meetings_dir: Option<String>,
     /// Borrar el audio de las reuniones pasados estos días (0 = nunca).
     pub audio_retention_days: u32,
+    /// Rendimiento: "auto", "quality" (máxima calidad) o "fast" (más rápido).
+    pub performance: String,
+    /// Transcribir durante la reunión: "auto", "on" u "off".
+    pub live_transcription: String,
 }
 
 impl Default for Config {
@@ -133,6 +168,8 @@ impl Default for Config {
             background: true,
             meetings_dir: None,
             audio_retention_days: 0,
+            performance: "auto".into(),
+            live_transcription: "auto".into(),
         }
     }
 }

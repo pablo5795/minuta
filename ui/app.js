@@ -166,7 +166,13 @@ function promptModal({ title, label, value = "", ok = "Guardar" }) {
 
 // ------------------------------------------------------------------ descargas de modelos
 
-const llmModel = () => S.info.models.find((m) => m.kind === "llm");
+/** Modelo de IA en uso o, si aún no hay ninguno, el recomendado para este equipo. */
+const llmModel = () => S.info.models.find((m) => m.id === (S.info.active_llm || S.info.recommended_llm));
+async function refreshInfo() {
+  S.info = await invoke("app_info");
+}
+const TIERS = { low: "básico", medium: "medio", high: "alto" };
+const CPU_KO = "Este procesador no es compatible con el motor de transcripción (le faltan las instrucciones AVX2, que tienen los Intel desde 2013 y los AMD desde 2015). Minuta puede grabar, pero no transcribir en este equipo.";
 
 /** Descarga un modelo mostrando el progreso con `onProgress(pct, texto)`. */
 async function downloadWithProgress(modelId, onProgress) {
@@ -192,10 +198,11 @@ function showSetup() {
   $("setup").classList.remove("hidden");
   const info = S.info;
   const rec = info.models.find((m) => m.id === info.recommended_whisper);
-  $("setup-hw").textContent =
-    `Tu equipo tiene ${Math.round(info.ram_gb)} GB de RAM` +
-    (info.gpu ? ` y una GPU compatible (${info.gpu}), que se usará para ir más rápido` : "") +
-    `. Te recomendamos ${rec.name} para transcribir. Podrás cambiarlo más adelante.`;
+  const hw = info.hardware;
+  $("setup-hw").textContent = !hw.cpu_ok ? CPU_KO :
+    `Tu equipo tiene ${hw.cores} núcleos y ${Math.round(hw.ram_gb)} GB de RAM` +
+    (hw.gpu ? `, y una GPU compatible (${hw.gpu}) que se usará para ir más rápido` : "") +
+    `. Te recomendamos ${rec.name} para transcribir. Podrás cambiarlo en Ajustes.`;
   setupChoice = setupChoice || info.recommended_whisper;
   renderSetupChoices();
   const llm = llmModel();
@@ -1057,6 +1064,16 @@ function renderSettings() {
       select("Salida de audio a capturar (Otros)", c.output_device || "",
         [["", "Predeterminada de Windows"], ...withMissing(devices.outputs, c.output_device).map((d) => [d, d])],
         (v) => saveSettings({ output_device: v || null }))),
+    el("div", { class: "set-row" },
+      el("div", { style: "display: flex; flex-direction: column; gap: 2px" },
+        el("span", {}, "Transcribir durante la reunión"),
+        el("span", { class: "muted" }, "Así el acta sale casi al colgar. Usa parte del procesador durante la llamada.")),
+      el("select", {
+        class: "input", style: "width: auto; height: 36px", "aria-label": "Transcribir durante la reunión",
+        onchange: (e) => saveSettings({ live_transcription: e.target.value }),
+      },
+        ...[["auto", `Automático (en este equipo: ${S.info.live_auto ? "sí" : "no"})`], ["on", "Siempre"], ["off", "Nunca, solo al terminar"]]
+          .map(([v, t]) => el("option", { value: v, selected: c.live_transcription === v }, t)))),
     check("Detectar reuniones y preguntar si quiero grabar", c.detect, (v) => saveSettings({ detect: v })),
     el("div", { class: `apps ${c.detect ? "" : "off"}` },
       ...APPS.map(([id, label]) => el("label", { class: "check" },
@@ -1076,7 +1093,6 @@ function renderSettings() {
 
   // Modelos
   const whisperModels = S.info.models.filter((m) => m.kind === "whisper");
-  const llm = S.info.models.find((m) => m.kind === "llm");
   const dlLabel = el("span", { class: "muted num", style: "font-size: 12px" });
   const useModel = async (id) => {
     const m = S.info.models.find((x) => x.id === id);
@@ -1093,18 +1109,62 @@ function renderSettings() {
     renderFooter();
     renderSettings();
   };
+  const hw = S.info.hardware;
+  const llmModels = S.info.models.filter((m) => m.kind === "llm");
+  const recW = S.info.models.find((m) => m.id === S.info.recommended_whisper);
+  const recL = S.info.models.find((m) => m.id === S.info.recommended_llm);
+  const pending = [recW, ...(S.info.llm_runtime ? [recL] : [])]
+    .filter((m) => m.id !== (m.kind === "llm" ? S.info.active_llm : S.info.active_whisper));
+  const useRecommended = async () => {
+    const mb = pending.filter((m) => !m.installed).reduce((a, m) => a + m.approx_mb, 0);
+    if (mb && !(await confirmModal({ title: "¿Descargar los modelos recomendados?", text: `Ocupan unos ${fmtSize(mb)}. Se usarán a partir de la próxima reunión.`, ok: "Descargar" }))) return;
+    try {
+      for (const m of pending) {
+        await downloadWithProgress(m.id, (pct, text) => { dlLabel.textContent = `${m.name}: ${Math.floor(pct)} % (${text})`; });
+      }
+      toast("Modelos actualizados");
+    } catch (e) {
+      toast(typeof e === "string" ? e : "No se pudo descargar el modelo");
+    }
+    renderFooter();
+    renderSettings();
+  };
+  const PERF = [["auto", "Automático"], ["quality", "Máxima calidad"], ["fast", "Más rápido"]];
+  const PERF_HELP = {
+    auto: "Elige los modelos según la potencia del equipo.",
+    quality: "Los modelos más precisos aunque el equipo vaya justo: tardará más.",
+    fast: "Modelos más ligeros: termina antes, con algo menos de precisión.",
+  };
+  const modelSelect = (label, list, active) => el("select", {
+    class: "input", style: "height: 36px", "aria-label": label, onchange: (e) => useModel(e.target.value),
+  }, ...(active ? [] : [el("option", { value: "", selected: true, disabled: true }, "Sin descargar")]),
+    ...list.map((m) => el("option", { value: m.id, selected: m.id === active },
+      `${m.name}${m.id === (m.kind === "llm" ? S.info.recommended_llm : S.info.recommended_whisper) ? " (recomendado)" : ""}${m.installed ? "" : ` · descargar ${fmtSize(m.approx_mb)}`}`)));
   const models = card("Modelos de IA",
     el("div", { class: "muted", style: "font-size: 13px" },
-      `${Math.round(S.info.ram_gb)} GB de RAM · ${S.info.gpu ? `GPU: ${S.info.gpu}` : "sin GPU compatible (se usa la CPU)"}`),
+      hw.cpu_ok
+        ? `${hw.cores} núcleos · ${Math.round(hw.ram_gb)} GB de RAM · ${hw.gpu ? `GPU: ${hw.gpu}` : "sin GPU compatible (se usa la CPU)"} · equipo de nivel ${TIERS[hw.tier]}`
+        : CPU_KO),
+    el("div", { class: "set-row" },
+      el("div", { style: "display: flex; flex-direction: column; gap: 2px" },
+        el("span", {}, "Rendimiento"),
+        el("span", { class: "muted" }, PERF_HELP[c.performance] || PERF_HELP.auto)),
+      el("div", { class: "segmented", role: "radiogroup", "aria-label": "Rendimiento" },
+        ...PERF.map(([v, t]) => el("button", {
+          role: "radio", "aria-checked": c.performance === v ? "true" : "false", class: c.performance === v ? "on" : "",
+          onclick: async () => { await saveSettings({ performance: v }); await refreshInfo(); renderSettings(); },
+        }, t)))),
     el("div", { class: "model-grid" },
       el("span", { class: "muted" }, "Transcripción"),
-      el("select", { class: "input", style: "height: 36px", "aria-label": "Modelo de transcripción", onchange: (e) => useModel(e.target.value) },
-        ...whisperModels.map((m) => el("option", { value: m.id, selected: m.id === S.info.active_whisper },
-          `${m.name}${m.installed ? "" : ` · descargar ${fmtSize(m.approx_mb)}`}`))),
+      modelSelect("Modelo de transcripción", whisperModels, S.info.active_whisper),
       el("span"),
       el("span", { class: "muted" }, "Acta y resumen"),
-      el("span", {}, llm.name, el("span", { class: "muted" }, S.info.llm_installed ? " · listo" : " · sin descargar")),
-      S.info.llm_installed ? el("span") : el("button", { class: "btn", onclick: () => useModel(llm.id) }, `Descargar (${fmtSize(llm.approx_mb)})`)),
+      modelSelect("Modelo de IA", llmModels, S.info.active_llm),
+      el("span")),
+    pending.length ? el("div", { class: "set-row recommend" },
+      el("span", {}, `Para este equipo y modo se recomienda ${pending.map((m) => m.name).join(" y ")}.`),
+      el("button", { class: "btn", onclick: useRecommended },
+        pending.some((m) => !m.installed) ? "Descargar y usar" : "Usar")) : null,
     dlLabel);
 
   // Almacenamiento
@@ -1455,7 +1515,8 @@ function renderFooter() {
   const w = S.info.models.find((x) => x.id === S.info.active_whisper);
   const l = S.info.llm_ready ? llmModel() : null;
   $("foot-model").textContent = [w?.name, l?.name].filter(Boolean).join(" · ");
-  $("foot-gpu").textContent = S.info.gpu ? `GPU: ${S.info.gpu}` : "Sin GPU compatible: se usa la CPU";
+  $("foot-gpu").textContent = !S.info.hardware.cpu_ok ? "Procesador no compatible con la transcripción"
+    : S.info.gpu ? `GPU: ${S.info.gpu}` : "Sin GPU compatible: se usa la CPU";
 }
 
 // ------------------------------------------------------------------ arranque
